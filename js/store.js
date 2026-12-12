@@ -651,6 +651,17 @@ export async function forgetDevice() {
   state.fileHandle = null;
 }
 
+/** 이 기기의 연결과 사본을 모두 지우고 초기 잠금 상태로 되돌린다 (드라이브·공유 폴더 원본은 그대로) */
+export async function lockDevice() {
+  clearTimeout(autoSaveTimer);
+  await forgetDevice();
+  state.data = emptyData();
+  normalize(state.data);
+  snapshotSections();
+  state.dirty = false;
+  emit();
+}
+
 /** 거래를 고친다. 날짜·결제수단·내용·금액이 바뀌면 다른 기기의 같은 줄과 짝이 안 맞으므로
  *  옛 줄은 지운 표시를 하고 새 줄로 넣는다 (다른 기기에서도 옛 줄은 지워지고 새 줄이 들어온다) */
 export function editTransaction(id, patch) {

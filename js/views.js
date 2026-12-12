@@ -1,9 +1,10 @@
 // 화면 렌더링. 각 함수는 HTML 문자열을 만들고, mount()에서 이벤트를 붙인다.
-import { state, touch, markEdited, mergeGifts, removeTransaction, editTransaction, addTransactions, today, canUseFileSystem, connectFile, exportFile, importFile, save, resetData, forgetDevice, addFeedback, updateFeedback, removeFeedback, saveUI as saveUIState, applyIncoming } from './store.js';
+import { state, touch, markEdited, mergeGifts, removeTransaction, editTransaction, addTransactions, today, canUseFileSystem, connectFile, exportFile, importFile, save, resetData, forgetDevice, lockDevice, addFeedback, updateFeedback, removeFeedback, saveUI as saveUIState, applyIncoming } from './store.js';
 import * as M from './model.js';
 import { monthlyChart, categoryChart, investChart, loanChart } from './charts.js';
 import { parseFile, parseGiftReturn, reconcile, applyInvestFlows, suggestLinks, commitLinks, autoLinks, DEFAULT_AUTOLINKS } from './importers.js';
 import * as gd from './gdrive.js';
+import { CONFIG } from './config.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const toast = (msg) => {
@@ -43,55 +44,65 @@ export function resetTab(view) {
 }
 const lockNote = (what) => `<div class="notice">지금은 <b>보기 모드</b>입니다. ${what}을 고치려면 위쪽 <b>편집</b> 버튼을 누르세요.</div>`;
 
-/* ================= 대시보드 ================= */
+/* ================= 잠금 해제 · 첫 시작 게이트 ================= */
 export function welcome() {
+  const defUrl = CONFIG.defaultWorkerUrl || '';
   return `
-  <div class="card">
-    <h2>자산관리 앱</h2>
-    <p class="muted">가족이 같이 쓰는 가계부입니다. 아래 버튼을 누르면 시작됩니다.</p>
-    <div class="btn-row" style="margin-top:14px">
-      ${gd.isConfigured()
-    ? '<button class="btn btn-primary" id="setupDrive" style="font-size:16px;padding:12px 20px">구글로 시작하기</button>'
-    : '<label class="btn btn-primary" style="display:inline-block">가계부 파일 불러오기<input type="file" id="welcomeImport" accept=".json" hidden></label>'}
+  <div class="card lock-gate">
+    <div style="text-align:center;margin-bottom:16px">
+      <div style="font-size:36px;line-height:1;margin-bottom:10px">🔒</div>
+      <h2 style="font-size:18px;margin-bottom:6px">자산관리 앱 잠금 해제</h2>
+      <div class="muted">부부 전용 접속 암호를 한 번 입력하면 이후 로그인이 풀리지 않습니다.</div>
     </div>
-    ${gd.isConfigured() ? `<p class="muted" style="margin-top:10px">구글 계정으로 로그인한 뒤, 공유받은
-      <b>가계부_데이터.json</b> 파일을 고르면 끝입니다. 한 번만 하면 다음부터는 바로 열립니다.</p>` : ''}
-  </div>
 
-  <div class="card">
-    <h2>휴대폰에서 앱처럼 쓰기</h2>
-    <ol class="tight">
-      <li>사파리(아이폰) 또는 크롬(안드로이드)으로 이 주소를 엽니다.</li>
-      <li>공유 버튼(↑) 또는 메뉴를 누릅니다.</li>
-      <li><b>홈 화면에 추가</b>를 고릅니다.</li>
-    </ol>
-  </div>
+    <form id="gatePassForm">
+      <label class="field">부부 전용 접속 암호
+        <input type="password" id="gatePassInput" placeholder="설정한 접속 암호 입력" autocomplete="current-password">
+      </label>
+      <button type="submit" class="btn btn-primary" style="width:100%;padding:12px" id="gateUnlockBtn">
+        잠금 해제 (영구 자동 동기화)
+      </button>
+    </form>
 
-  <details class="card">
-    <summary class="muted">처음 만드는 경우 (집에서 한 사람만)</summary>
-    <div style="margin-top:12px">
-      <div class="row-2">
-        <label class="field">첫 번째 사람 이름
-          <input id="setupName1" value="${esc(state.data.users[0]?.name || '')}" placeholder="예: 홍길동"></label>
-        <label class="field">두 번째 사람 이름
-          <input id="setupName2" value="${esc(state.data.users[1]?.name || '')}" placeholder="없으면 비워두세요"></label>
+    <details class="more" style="margin-top:14px">
+      <summary class="muted">중계 주소 확인 · 다른 연결 방식</summary>
+      <div style="padding-top:10px;display:flex;flex-direction:column;gap:8px">
+        <label class="field" style="margin:0">중계기(Cloudflare Worker) 주소
+          <input type="url" id="gateWorkerUrl" value="${esc(defUrl)}" placeholder="https://...workers.dev">
+        </label>
+        ${gd.isConfigured() ? '<button type="button" class="btn" id="setupDrive">기존 구글 계정 로그인 (파일 직접 선택)</button>' : ''}
+        ${canUseFileSystem ? '<button type="button" class="btn" id="gateLocalBtn">맥 공유 폴더 JSON 파일 연결</button>' : ''}
+        <label class="btn" style="text-align:center">가계부 JSON 파일 불러오기
+          <input type="file" id="welcomeImport" accept=".json,application/json" hidden>
+        </label>
       </div>
-      <div class="btn-row">
-        <button class="btn" id="setupEmpty">이 이름으로 빈 가계부 시작</button>
-        <label class="btn" style="display:inline-block">쓰던 파일 불러오기
-          <input type="file" id="welcomeImport2" accept=".json" hidden></label>
+    </details>
+
+    <details class="more" style="margin-top:8px">
+      <summary class="muted">처음 만드는 경우 (빈 가계부로 시작)</summary>
+      <div style="margin-top:10px">
+        <div class="row-2">
+          <label class="field">첫 번째 사람 이름
+            <input id="setupName1" placeholder="예: 홍길동"></label>
+          <label class="field">두 번째 사람 이름
+            <input id="setupName2" placeholder="없으면 비워두세요"></label>
+        </div>
+        <button type="button" class="btn" style="width:100%" id="setupEmpty">이 이름으로 빈 가계부 시작</button>
       </div>
-    </div>
-  </details>`;
+    </details>
+  </div>`;
 }
 
 function mountWelcome() {
   const g = (id) => document.getElementById(id);
   const doImport = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
     try {
-      const r = await importFile(e.target.files[0]);
+      const r = await importFile(file);
       state.data.onboarded = true;
       touch();
+      resetTab('dashboard');
       toast(`${r.total}건 불러왔습니다.`);
       renderUserSwitch();
       render();
@@ -99,6 +110,48 @@ function mountWelcome() {
   };
   if (g('welcomeImport')) g('welcomeImport').onchange = doImport;
   if (g('welcomeImport2')) g('welcomeImport2').onchange = doImport;
+
+  if (g('gatePassForm')) {
+    g('gatePassForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const pass = g('gatePassInput').value.trim();
+      const wUrl = g('gateWorkerUrl')?.value?.trim() || CONFIG.defaultWorkerUrl || '';
+      const btn = g('gateUnlockBtn');
+      if (!pass) { toast('접속 암호를 입력해 주세요.'); return; }
+      btn.disabled = true;
+      btn.textContent = '연결 중…';
+      try {
+        await gd.connectWithPasscode({
+          workerUrl: wUrl,
+          passcode: pass,
+          merge: (inc) => applyIncoming(inc, { mode: 'merge' }),
+        });
+        state.data.onboarded = true;
+        try { localStorage.setItem('budget.data.v1', JSON.stringify(state.data)); } catch { /* 무시 */ }
+        resetTab('dashboard');
+        renderUserSwitch();
+        render();
+        toast('영구 자동 동기화가 연결되었습니다.');
+      } catch (err) {
+        toast(err.message);
+        btn.disabled = false;
+        btn.textContent = '잠금 해제 (영구 자동 동기화)';
+      }
+    };
+  }
+
+  if (g('gateLocalBtn')) {
+    g('gateLocalBtn').onclick = async () => {
+      try {
+        const name = await connectFile({ create: false });
+        state.data.onboarded = true;
+        resetTab('dashboard');
+        renderUserSwitch();
+        render();
+        toast(`${name} 연결됨`);
+      } catch (e) { toast(e.message); }
+    };
+  }
 
   if (g('setupEmpty')) {
     g('setupEmpty').onclick = () => {
@@ -124,7 +177,7 @@ function mountWelcome() {
         if (!f) { toast('파일을 고르지 않았습니다.'); return; }
         const r = await gd.pull({ merge: (incoming) => applyIncoming(incoming, { mode: 'merge' }) });
         state.data.onboarded = true;
-        touch();
+        resetTab('dashboard');
         toast(`${f.name}에서 ${r.total || 0}건 받았습니다.`);
         renderUserSwitch();
         render();
@@ -2188,7 +2241,79 @@ export function settings() {
   const KINDS = { bug: '안 되는 것', idea: '이렇게 됐으면', ask: '궁금한 것' };
   const list = d.feedback || [];
   const open = list.filter((f) => f.status !== 'done');
+  const permOn = gd.isPermanentMode();
+  const workerDefault = gd.drive.workerUrl || CONFIG.defaultWorkerUrl || '';
+  const syncBadgeCls = permOn && !gd.drive.authError
+    ? 'badge-good'
+    : (gd.drive.fileId ? 'badge-warn' : 'badge-muted');
+  const syncBadgeTxt = permOn
+    ? (gd.drive.authError ? '암호 재확인 필요' : '영구 연결됨 (만료 없음)')
+    : (gd.drive.fileId ? '1시간 임시 구글연결' : '연결 안 됨');
+
   return `
+  <div class="card">
+    <div class="card-head">
+      <h2>🔐 영구 클라우드 동기화</h2>
+      <span class="badge ${syncBadgeCls}">${syncBadgeTxt}</span>
+    </div>
+    ${!permOn || gd.drive.authError ? `
+      <p class="muted" style="margin-bottom:10px">${gd.drive.authError
+    ? '접속 암호가 변경되었거나 일치하지 않습니다. 부부 전용 암호를 다시 입력해 주세요.'
+    : '부부 전용 접속 암호를 한 번 연결하면 1시간마다 풀리는 재로그인 없이 평생 자동 동기화됩니다.'}</p>
+      <div class="row-2">
+        <label class="field">접속 암호
+          <input type="password" id="stPasscodeInp" placeholder="부부 전용 암호 입력" autocomplete="current-password">
+        </label>
+        <label class="field">중계기 주소
+          <input type="url" id="stWorkerAuthUrl" value="${esc(workerDefault)}" placeholder="https://...workers.dev">
+        </label>
+      </div>
+      <button type="button" class="btn btn-primary" style="width:100%;margin-bottom:10px" id="stConnectPermBtn">
+        🔐 부부 암호로 영구 동기화 켜기
+      </button>
+    ` : `
+      <p class="muted" style="margin-bottom:10px">연결된 파일: <b>${esc(gd.drive.fileName || '가계부_데이터.json')}</b> (${esc(gd.drive.status)}) · 고치면 3초 뒤 자동 저장되고 앱을 열 때마다 최신 내용을 받아옵니다.</p>
+    `}
+
+    ${gd.drive.fileId ? `
+      <div class="btn-row">
+        <button type="button" class="btn" id="gdPull">↻ 지금 불러오기</button>
+        <button type="button" class="btn" id="gdPush">💾 지금 저장하기</button>
+        <button type="button" class="btn btn-danger" id="gdLockDevice">🔒 이 기기 연결 해제·잠금</button>
+      </div>
+    ` : ''}
+
+    <label class="field" style="margin-top:12px;margin-bottom:0">자동 동기화
+      <select id="gdAuto">
+        <option value="on" ${state.ui.autoSync !== false ? 'selected' : ''}>켜기 (권장)</option>
+        <option value="off" ${state.ui.autoSync === false ? 'selected' : ''}>끄기 — 저장 버튼을 눌렀을 때만</option>
+      </select></label>
+
+    <details class="more" style="margin-top:10px">
+      <summary class="muted">기존 구글 계정 로그인 · 드라이브 파일 직접 고르기</summary>
+      <div style="margin-top:10px">
+        ${gd.isConfigured() ? `
+          <div class="btn-row">
+            <button type="button" class="btn" id="gdConnect">구글 연결</button>
+            <button type="button" class="btn" id="gdPick">드라이브 파일 고르기</button>
+            ${gd.drive.fileId ? '<button type="button" class="btn btn-quiet" id="gdForget">연결만 끊기</button>' : ''}
+          </div>
+          ${gd.drive.fileId ? '' : `<div style="margin-top:10px">
+            <p class="muted">드라이브에 가계부 파일이 아직 없다면 지금 기기의 거래 ${state.data.transactions.length}건으로 처음 만들 수 있습니다.</p>
+            <div class="btn-row">
+              <button type="button" class="btn" id="gdCreate">폴더 골라서 올리기</button>
+              <button type="button" class="btn" id="gdCreateRoot">내 드라이브 맨 위에 올리기</button>
+            </div></div>`}
+        ` : `
+          <p class="muted">구글 OAuth 직접 연동 설정이 없습니다.</p>
+          <label class="field">클라이언트 ID<input id="gdClientId" placeholder="1234-abcd.apps.googleusercontent.com"></label>
+          <label class="field">API 키<input id="gdApiKey" placeholder="AIzaSy..."></label>
+          <div class="btn-row"><button type="button" class="btn btn-primary" id="gdSaveCfg">저장하고 연결</button></div>
+        `}
+      </div>
+    </details>
+  </div>
+
   <div class="card">
     <div class="card-head"><h2>쓰면서 느낀 점 남기기</h2>
       <span class="muted">${open.length ? `아직 반영 안 된 ${open.length}건` : '모두 반영됨'}</span></div>
@@ -2215,40 +2340,6 @@ export function settings() {
         <td><button class="btn btn-quiet" data-fb-act="toggle">${f.status === 'done' ? '되돌리기' : '반영됨'}</button></td>
         <td><button class="btn btn-quiet" data-fb-act="del">✕</button></td>
       </tr>`).join('')}</tbody></table></div>` : ''}
-  </div>
-
-  <div class="card">
-    <div class="card-head"><h2>구글 드라이브 자동 동기화</h2>
-      <span class="muted">${esc(gd.drive.status)}</span></div>
-    ${gd.isConfigured() ? `
-      <p class="muted">${gd.drive.fileId
-    ? `연결된 파일: <b>${esc(gd.drive.fileName || '가계부_데이터.json')}</b> — 고치면 3초 뒤 자동 저장되고, 앱을 열 때 최신 내용을 받아옵니다.`
-    : `드라이브에 가계부 파일이 <b>이미 있으면</b> '드라이브 파일 고르기', <b>처음 만드는 거면</b> '새 파일 만들기'를 누르세요.
-        지금 이 기기에는 거래 ${state.data.transactions.length}건이 있습니다.`}</p>
-      <div class="btn-row" style="margin-top:10px">
-        <button class="btn btn-primary" id="gdConnect">구글 연결</button>
-        <button class="btn" id="gdPick">드라이브 파일 고르기</button>
-        ${gd.drive.fileId ? '<button class="btn" id="gdPull">지금 불러오기</button><button class="btn" id="gdPush">지금 저장</button>' : ''}
-        ${gd.drive.fileId ? '<button class="btn btn-quiet" id="gdForget">연결 끊기</button>' : ''}
-      </div>
-      ${gd.drive.fileId ? '' : `<details style="margin-top:10px"><summary class="muted">드라이브에 가계부 파일이 아직 없나요?</summary>
-        <p class="muted" style="margin-top:8px">이 기기에 있는 거래 ${state.data.transactions.length}건으로 드라이브에 파일을 처음 만듭니다.
-          집안에서 한 사람만, 한 번만 하세요. 나머지 사람은 '드라이브 파일 고르기'를 씁니다.</p>
-        <div class="btn-row">
-          <button class="btn btn-primary" id="gdCreate">폴더 골라서 올리기</button>
-          <button class="btn" id="gdCreateRoot">내 드라이브 맨 위에 올리기</button>
-        </div></details>`}
-      <label class="field" style="margin-top:12px">자동 동기화
-        <select id="gdAuto">
-          <option value="on" ${state.ui.autoSync !== false ? 'selected' : ''}>켜기 (권장)</option>
-          <option value="off" ${state.ui.autoSync === false ? 'selected' : ''}>끄기 — 저장 버튼을 눌렀을 때만</option>
-        </select></label>
-    ` : `
-      <p class="muted">아직 구글 연동 설정이 없습니다. 구글 클라우드 콘솔에서 받은 값을 넣어주세요. (README의 '구글 드라이브 연동' 참고)</p>
-      <label class="field">클라이언트 ID<input id="gdClientId" placeholder="1234-abcd.apps.googleusercontent.com"></label>
-      <label class="field">API 키<input id="gdApiKey" placeholder="AIzaSy..."></label>
-      <div class="btn-row"><button class="btn btn-primary" id="gdSaveCfg">저장하고 연결</button></div>
-    `}
   </div>
 
   <div class="card">
@@ -2383,6 +2474,61 @@ function mountSettings() {
     try { await fn(); render(); } catch (e) { toast(e.message); }
   };
 
+  if (g('stConnectPermBtn')) {
+    g('stConnectPermBtn').onclick = async () => {
+      const pass = g('stPasscodeInp').value.trim();
+      const wUrl = g('stWorkerAuthUrl').value.trim();
+      if (!pass) { toast('접속 암호를 입력해 주세요.'); return; }
+      const btn = g('stConnectPermBtn');
+      btn.disabled = true;
+      btn.textContent = '연결 중…';
+      try {
+        const wasDirty = state.dirty;
+        await gd.connectWithPasscode({ workerUrl: wUrl, passcode: pass, merge });
+        state.data.onboarded = true;
+        if (wasDirty) await gd.push({ merge, interactive: false });
+        renderUserSwitch();
+        render();
+        toast('영구 자동 동기화로 전환되었습니다!');
+      } catch (e) {
+        toast(e.message);
+        btn.disabled = false;
+        btn.textContent = '🔐 부부 암호로 영구 동기화 켜기';
+      }
+    };
+  }
+  if (g('gdPull')) {
+    g('gdPull').onclick = wrap(async () => {
+      const r = await gd.pull({ merge, interactive: true });
+      renderUserSwitch();
+      toast(r?.added ? `새 거래 ${r.added}건을 받았습니다.` : '최신 내용과 동기화했습니다.');
+    });
+  }
+  if (g('gdPush')) {
+    g('gdPush').onclick = wrap(async () => {
+      await gd.push({ merge, interactive: true });
+      toast('드라이브에 저장했습니다.');
+    });
+  }
+  if (g('gdLockDevice')) {
+    g('gdLockDevice').onclick = async () => {
+      if (!confirm('이 기기의 자동 동기화 연결을 해제하고 잠금 상태로 전환할까요?\n구글 드라이브의 원본 파일은 그대로 안전하게 유지됩니다.')) return;
+      gd.signOut();
+      await lockDevice();
+      state.ui.view = 'dashboard';
+      saveUIState();
+      renderUserSwitch();
+      render();
+      toast('이 기기의 연결을 해제하고 잠금 상태로 전환했습니다.');
+    };
+  }
+  if (g('gdAuto')) {
+    g('gdAuto').onchange = (e) => {
+      state.ui.autoSync = e.target.value === 'on';
+      saveUIState();
+      toast(state.ui.autoSync ? '자동 동기화를 켰습니다.' : '자동 동기화를 껐습니다.');
+    };
+  }
   if (g('gdSaveCfg')) {
     g('gdSaveCfg').onclick = () => {
       const cfg = { googleClientId: g('gdClientId').value.trim(), googleApiKey: g('gdApiKey').value.trim() };
@@ -2394,12 +2540,15 @@ function mountSettings() {
   }
   if (g('gdConnect')) {
     g('gdConnect').onclick = wrap(async () => { await gd.connect(); toast('구글에 연결했습니다.'); });
-    g('gdPick').onclick = wrap(async () => {
-      const f = await gd.pickFile();
-      if (!f) return;
-      const r = await gd.pull({ merge, interactive: true });
-      toast(`${f.name} 연결됨. 새 거래 ${r.added || 0}건 받았습니다.`);
-    });
+    if (g('gdPick')) {
+      g('gdPick').onclick = wrap(async () => {
+        const f = await gd.pickFile();
+        if (!f) return;
+        const r = await gd.pull({ merge, interactive: true });
+        renderUserSwitch();
+        toast(`${f.name} 연결됨. 새 거래 ${r.added || 0}건 받았습니다.`);
+      });
+    }
     const createIn = (withFolder) => wrap(async () => {
       const n = state.data.transactions.length;
       if (!n) {
@@ -2419,25 +2568,12 @@ function mountSettings() {
     });
     if (g('gdCreate')) g('gdCreate').onclick = createIn(true);
     if (g('gdCreateRoot')) g('gdCreateRoot').onclick = createIn(false);
-    if (g('gdPull')) g('gdPull').onclick = wrap(async () => {
-      const r = await gd.pull({ merge, interactive: true });
-      toast(r.added ? `새 거래 ${r.added}건을 받았습니다.` : '이미 최신입니다.');
-    });
-    if (g('gdPush')) g('gdPush').onclick = wrap(async () => {
-      await gd.push({ merge, interactive: true });
-      toast('드라이브에 저장했습니다.');
-    });
-    if (g('gdForget')) g('gdForget').onclick = wrap(async () => {
-      gd.signOut();
-      try { localStorage.removeItem('budget.gdrive.file'); } catch { /* 무시 */ }
-      gd.drive.fileId = null;
-      toast('연결을 끊었습니다.');
-    });
-    if (g('gdAuto')) g('gdAuto').onchange = (e) => {
-      state.ui.autoSync = e.target.value === 'on';
-      saveUIState();
-      toast(state.ui.autoSync ? '자동 동기화를 켰습니다.' : '자동 동기화를 껐습니다.');
-    };
+    if (g('gdForget')) {
+      g('gdForget').onclick = wrap(async () => {
+        gd.signOut();
+        toast('연결을 끊었습니다.');
+      });
+    }
   }
 
 
@@ -2795,9 +2931,27 @@ const VIEWS = {
   settings: [settings, mountSettings],
 };
 
+export function isAppUnlocked() {
+  return !!(gd.drive.fileId || state.fileHandle || state.data?.onboarded || window.__SEED__);
+}
+
+function syncHeaderLockState() {
+  const unlocked = isAppUnlocked();
+  const secondRow = document.getElementById('userSwitch')?.closest('.topbar-row');
+  const tabsEl = document.getElementById('tabs');
+  if (secondRow) secondRow.style.display = unlocked ? '' : 'none';
+  if (tabsEl) tabsEl.style.display = unlocked ? '' : 'none';
+}
+
 export function render() {
-  const [html, mount] = VIEWS[state.ui.view] || VIEWS.dashboard;
+  syncHeaderLockState();
   const app = document.getElementById('app');
+  if (!isAppUnlocked()) {
+    app.innerHTML = welcome();
+    mountWelcome();
+    return;
+  }
+  const [html, mount] = VIEWS[state.ui.view] || VIEWS.dashboard;
   app.innerHTML = html();
   mount?.();
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('is-active', b.dataset.view === state.ui.view));

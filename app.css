@@ -283,3 +283,8 @@ details.fold[open] > summary { margin-bottom: 10px; }
 /* '예상' 같은 작은 표시 */
 .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
   color: var(--text-secondary); background: var(--surface-2); border: 1px solid var(--series-4); white-space: nowrap; }
+.badge-good { color: var(--good); border-color: var(--good); }
+.badge-warn { color: var(--series-2); border-color: var(--series-4); }
+.badge-muted { color: var(--text-muted); border-color: var(--line); }
+.btn-danger { color: var(--bad); border-color: var(--bad); background: var(--surface-1); }
+.lock-gate { max-width: 430px; margin: 28px auto; padding: 24px 20px; }

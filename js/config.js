@@ -1,7 +1,9 @@
-// 구글 드라이브 연동 설정.
-// 아래 두 값은 구글 클라우드 콘솔에서 발급받아 붙여넣는다 (설정 방법은 README의 '구글 드라이브 연동' 참고).
-// 둘 다 웹앱에 공개되는 값이라 비밀번호가 아니다. 대신 '내 사이트에서만' 쓰이도록 제한을 걸어둔다.
+// 클라우드 연동 설정.
+// 1. 기본(권장): Cloudflare Worker 게이트웨이 + Google 서비스 계정 + 부부 전용 접속 암호 (1시간 만료 없는 영구 동기화)
+// 2. 보조(호환): 기존 Google OAuth Picker 방식도 그대로 지원
 export const CONFIG = {
+  appId: 'budget',
+  defaultWorkerUrl: 'https://kids-health-proxy.hk-jin-life.workers.dev',
   googleClientId: '1044656561346-irtkvvkjn6jbc2kf82pfqm2dqr4li7pg.apps.googleusercontent.com',
   googleApiKey: 'AIzaSyChfQCzgwyo3aCJIQyURiP0mpY66sxA1jw',
 };
@@ -11,4 +13,5 @@ try {
   const saved = JSON.parse(localStorage.getItem('budget.gdrive.config') || 'null');
   if (saved?.googleClientId) CONFIG.googleClientId = saved.googleClientId;
   if (saved?.googleApiKey) CONFIG.googleApiKey = saved.googleApiKey;
+  if (saved?.defaultWorkerUrl) CONFIG.defaultWorkerUrl = saved.defaultWorkerUrl;
 } catch { /* 저장소를 못 쓰는 환경 */ }
