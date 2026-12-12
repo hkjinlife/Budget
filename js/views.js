@@ -2307,7 +2307,7 @@ export function settings() {
         ` : `
           <p class="muted">구글 OAuth 직접 연동 설정이 없습니다.</p>
           <label class="field">클라이언트 ID<input id="gdClientId" placeholder="1234-abcd.apps.googleusercontent.com"></label>
-          <label class="field">API 키<input id="gdApiKey" placeholder="AIzaSy..."></label>
+          <label class="field">API 키<input id="gdApiKey" placeholder="선택 입력"></label>
           <div class="btn-row"><button type="button" class="btn btn-primary" id="gdSaveCfg">저장하고 연결</button></div>
         `}
       </div>
