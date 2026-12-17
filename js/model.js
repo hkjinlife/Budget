@@ -19,6 +19,37 @@ export function manwon(n) {
   const digits = Math.abs(v) >= 100 ? 0 : 1;
   return `${v.toLocaleString('ko-KR', { maximumFractionDigits: digits })}만`;
 }
+
+/** 메인 헤드라인용 직관적 한국어 금액 표기 (예: 12억 9,647만원, 1억 580만원, 7,871만원, 66.4만원) */
+export function eokMan(n, { sign = false, suffix = '원' } = {}) {
+  if (n == null || Number.isNaN(n)) return '-';
+  const abs = Math.round(Math.abs(n));
+  const pre = n < 0 ? '-' : (sign && n > 0 ? '+' : '');
+  if (abs === 0) return `0${suffix}`;
+  if (abs < 10000) return `${pre}${abs.toLocaleString('ko-KR')}${suffix}`;
+  if (abs < 1000000) {
+    const man = abs / 10000;
+    return `${pre}${man.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}만${suffix}`;
+  }
+  const totalMan = Math.round(abs / 10000);
+  if (totalMan < 10000) {
+    return `${pre}${totalMan.toLocaleString('ko-KR')}만${suffix}`;
+  }
+  const eok = Math.floor(totalMan / 10000);
+  const remMan = totalMan % 10000;
+  if (remMan === 0) return `${pre}${eok.toLocaleString('ko-KR')}억${suffix}`;
+  return `${pre}${eok.toLocaleString('ko-KR')}억 ${remMan.toLocaleString('ko-KR')}만${suffix}`;
+}
+
+/** 펀드·금융상품의 긴 법률 접미사(...증권자투자신탁 등)를 걷어내고 읽기 쉬운 핵심 이름만 반환 */
+export function shortAssetTitle(raw = '') {
+  let s = String(raw || '').trim();
+  s = s.replace(/\s*\([\d,.]+\s*USD\)/i, '');
+  s = s.replace(/증권자?투자신탁.*$/, '');
+  s = s.replace(/외화보통예금/, '외화예금');
+  s = s.replace(/^(미래에셋|신한|삼성|한국투자|한화|키움|KB|NH-Amundi)(?=[가-힣A-Za-z])/, '$1 ');
+  return s.replace(/\s+/g, ' ').trim() || raw;
+}
 export function pct(n) {
   return n == null || !Number.isFinite(n) ? '-' : `${(n * 100).toFixed(1)}%`;
 }
@@ -180,9 +211,16 @@ export function investSummary() {
 
 export const GROUP_NAMES = { jeonbuk: '전북은행 (펀드+외화)', crypto: '비트코인', crypto_wife: '비트코인', etc: '기타' };
 
-/** 투자 묶음 이름. 주인이 한 사람이면 이름을 붙인다 (예: '비트코인 (아내 이름)') — 같은 이름의 묶음을 구별하려고 */
+/** 투자 묶음 이름. 단일 종목 묶음이면 실제 종목 이름(예: 스텔라루멘 XLM)을 쓰고 주인 이름을 붙인다 */
 export function groupLabel(k) {
-  const base = GROUP_NAMES[k] || k;
+  let base = GROUP_NAMES[k] || k;
+  if (k !== 'jeonbuk') {
+    const list = (state.data?.investment?.holdings || []).filter((h) => (h.group || 'jeonbuk') === k);
+    if (list.length === 1 && list[0].name) {
+      const clean = list[0].name.replace(/\s*\(.*?\)\s*/g, '').trim();
+      if (clean) base = clean;
+    }
+  }
   const o = state.data.investment?.groupOwners?.[k];
   return typeof o === 'string' && !/\(/.test(base) ? `${base} (${userName(o)})` : base;
 }

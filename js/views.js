@@ -288,6 +288,7 @@ export function invest() {
     o.rate && o.profit ? ` <span>(${o.rate > 0 ? '+' : ''}${M.pct(o.rate)})</span>` : ''}</div>`;
 
   const fmtDec = (n, d = 2) => Number(n || 0).toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
   const mkt = state.market?.data || null;
 
   const tile = (label, o, cls = '') => {
@@ -296,28 +297,30 @@ export function invest() {
     const hIdx = hObj ? (inv.holdings || []).indexOf(hObj) : -1;
     const lm = hObj ? M.holdingLiveMetrics(hObj, mkt) : null;
     const linkUrl = hObj ? M.naverMarketUrl(hObj) : '';
+    const shortLbl = M.shortAssetTitle(label);
     const titleHtml = linkUrl
-      ? `<a class="fund-link" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer">${esc(label)} <span class="ext-ico">↗</span></a>`
-      : esc(label);
+      ? `<a class="fund-link" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(label)}">${esc(shortLbl)} <span class="ext-ico">↗</span></a>`
+      : esc(shortLbl);
+    const rateTxt = o.rate != null && o.principal > 0 ? `${o.rate > 0 ? '+' : ''}${M.pct(o.rate)}` : '';
     let liveSub = '';
     if (lm?.live && lm.kind === 'crypto') {
       const chgCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
       const chgSign = lm.changeRate > 0 ? '+' : '';
-      const prTxt = lm.price >= 10000 ? Math.round(lm.price).toLocaleString('ko-KR') : fmtDec(lm.price, lm.price < 1000 ? 1 : 0);
-      liveSub = `<div class="sub" style="margin-top:5px">1 ${esc(lm.symbol)} <b>${prTxt}원</b> <span class="${chgCls}">(${chgSign}${lm.changeRate}%)</span>${
-        lm.qty > 0 && lm.liveVal !== lm.savedVal ? ` · 실시간 <b>${M.manwon(lm.liveVal)}원</b>` : ''}</div>`;
+      const prTxt = lm.price >= 10000 ? fmtInt(lm.price) : fmtDec(lm.price, lm.price < 1000 ? 1 : 0);
+      liveSub = `<div class="sub" style="margin-top:5px">현재가 <b>${prTxt}원</b> <span class="${chgCls}">(${chgSign}${lm.changeRate}%)</span>${
+        lm.qty > 0 && Math.abs(lm.liveVal - lm.savedVal) >= 1000 ? ` · 실시간 <b>${M.eokMan(lm.liveVal)}</b>` : ''}</div>`;
     }
-    return `<div class="tile ${cls}">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px">
-        <div class="label">${titleHtml}</div>
-        ${lm?.kind === 'crypto' && hIdx >= 0 ? `<button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">📈 추세</button>` : ''}
+    return `<div class="tile ${cls}" style="padding:15px 17px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <div class="label" style="font-size:14px;font-weight:750;color:var(--text-primary)">${titleHtml}</div>
+        ${rateTxt ? `<span class="fund-rate-hero ${o.profit >= 0 ? 'pos' : 'neg'}" style="font-size:17.5px">${rateTxt}</span>` : ''}
       </div>
-      <div class="value">${M.won(o.value)}</div>
+      <div class="value" style="font-size:22.5px;margin-top:6px" title="${esc(M.won(o.value))}">${M.eokMan(o.value)}</div>
       ${o.noPrincipal ? '<div class="sub muted">원금 기록 없음</div>'
-      : o.principal > 0 ? `${gainHtml(o)}<div class="sub">원금 ${M.manwon(o.principal)}원</div>`
-      : o.soldOut ? `${gainHtml(o)}<div class="sub">전량 매도 · 누적 투입 ${M.manwon(o.inflow)}원</div>`
-      : `<div class="sub gain ${o.profit >= 0 ? 'pos' : 'neg'}">실현 손익 ${M.won(o.profit, { sign: true })}</div>`}
+      : o.principal > 0 ? `<div class="sub" style="margin-top:4px"><span class="${o.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:700">${M.eokMan(o.profit, { sign: true })}</span> · 원금 ${M.eokMan(o.principal)}</div>`
+      : `<div class="sub gain ${o.profit >= 0 ? 'pos' : 'neg'}">실현 손익 ${M.eokMan(o.profit, { sign: true })}</div>`}
       ${liveSub}
+      ${lm?.kind === 'crypto' && hIdx >= 0 ? `<div style="margin-top:8px"><button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">📈 시세 추세</button></div>` : ''}
     </div>`;
   };
 
@@ -327,11 +330,11 @@ export function invest() {
   const jbHoldings = jbShare > 0 ? (inv.holdings || []).filter((h) => (h.group || 'jeonbuk') === 'jeonbuk') : [];
   const jbTotalVal = jbHoldings.reduce((acc, h) => acc + Math.round((Number(h.value) || 0) * jbShare), 0);
 
-  // 실시간 시세가 저장된 평가금액과 차이가 있는지 확인
-  const hasLiveDiff = !!mkt && (inv.holdings || []).some((h) => {
+  // 실시간 시세가 저장된 평가금액과 차이가 있는 항목 목록
+  const liveDiffCount = mkt ? (inv.holdings || []).filter((h) => {
     const lm = M.holdingLiveMetrics(h, mkt);
     return lm?.live && lm.liveVal > 0 && Math.abs(lm.liveVal - lm.savedVal) >= 100;
-  });
+  }).length : 0;
 
   let jbSpotlightHtml = '';
   if (jbGroup && jbHoldings.length) {
@@ -341,103 +344,119 @@ export function invest() {
       const weight = jbTotalVal > 0 ? Math.min(100, (val / jbTotalVal) * 100) : 0;
       const lm = M.holdingLiveMetrics(h, mkt);
       const navUrl = M.naverMarketUrl(h);
-      const dispName = h.name.replace(/\s*\([\d,.]+\s*USD\)/, '');
+      const shortName = M.shortAssetTitle(h.name);
+      const fullTip = [h.name, h.account].filter(Boolean).join(' · ');
       const nameHtml = navUrl
-        ? `<a class="fund-link" href="${esc(navUrl)}" target="_blank" rel="noopener noreferrer" title="네이버 증권에서 열기">${esc(dispName)} <span class="ext-ico">↗</span></a>`
-        : esc(dispName);
+        ? `<a class="fund-link" href="${esc(navUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(fullTip)} (클릭 시 네이버 증권)">${esc(shortName)} <span class="ext-ico">↗</span></a>`
+        : `<span title="${esc(fullTip)}">${esc(shortName)}</span>`;
 
-      let pill = '';
-      let subMeta = '';
-      let liveLine = '';
       const canDca = h.kind === 'fund' && h.appPrincipal && val > 0;
       const canTrend = (h.kind === 'fund' && M.resolveFundCode(h)) || h.kind === 'fx';
       const needLink = h.kind === 'fund' && !M.resolveFundCode(h);
+
+      let rightBadge = `<span class="chip">비중 ${weight.toFixed(0)}%</span>`;
+      let subLine = '';
+      let quoteBar = '';
+      let progressPct = weight;
 
       if (h.kind === 'fund' && h.appPrincipal) {
         const prin = Math.round(Number(h.appPrincipal) * jbShare);
         const pf = val - prin;
         const rt = prin > 0 ? pf / prin : 0;
-        pill = `<span class="gain-pill ${pf >= 0 ? 'pos' : 'neg'}">${M.won(pf, { sign: true })} (${rt >= 0 ? '+' : ''}${M.pct(rt)})</span>`;
-        subMeta = `매수원금 ${M.manwon(prin)}원`;
+        rightBadge = `<div>
+          <div class="fund-rate-hero ${pf >= 0 ? 'pos' : 'neg'}">${rt >= 0 ? '+' : ''}${M.pct(rt)}</div>
+          <div class="muted" style="text-align:right;font-size:11px;margin-top:2px">비중 ${weight.toFixed(0)}%</div>
+        </div>`;
+        subLine = `<span class="${pf >= 0 ? 'pos' : 'neg'}" style="font-weight:750">${M.eokMan(pf, { sign: true })}</span><span>· 원금 ${M.eokMan(prin)}</span>`;
         if (lm?.live) {
-          const cCls = lm.changePrice > 0 ? 'pos' : lm.changePrice < 0 ? 'neg' : '';
-          const arrow = lm.changePrice > 0 ? '▲' : lm.changePrice < 0 ? '▼' : '';
-          const dtShort = lm.tradeDate ? lm.tradeDate.slice(5).replace('-', '.') : '';
-          liveLine = `<div class="live-quote-line">
-            <span>기준가 <b>${fmtDec(lm.basePrice)}원</b> <span class="${cCls}">${arrow}${fmtDec(Math.abs(lm.changePrice))} (${lm.changeRate > 0 ? '+' : ''}${lm.changeRate.toFixed(2)}%)</span>${dtShort ? ` <span class="muted">${esc(dtShort)}</span>` : ''}</span>
-            ${lm.myAvgNav ? `<span class="muted">추정 평단 <b>${fmtDec(lm.myAvgNav)}원</b></span>` : ''}
+          const cCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
+          const arrow = lm.changeRate > 0 ? '▲' : lm.changeRate < 0 ? '▼' : '';
+          progressPct = lm.myAvgNav > 0 ? Math.min(100, (lm.basePrice / lm.myAvgNav) * 100) : weight;
+          quoteBar = `<div class="live-quote-line">
+            <span>현재 <b>${fmtInt(lm.basePrice)}원</b> <span class="${cCls}">(${arrow}${Math.abs(lm.changeRate).toFixed(1)}%)</span></span>
+            ${lm.myAvgNav ? `<span class="muted">내 평단 <b>${fmtInt(lm.myAvgNav)}원</b></span>` : ''}
           </div>`;
         }
       } else if (h.kind === 'fx' && s.fx) {
         const usd = h.usd ?? usdOf(h);
         const pf = s.fx.profit;
         const rt = s.fx.rate || 0;
-        pill = `<span class="gain-pill ${pf >= 0 ? 'pos' : 'neg'}">환차 ${M.won(pf, { sign: true })} (${rt >= 0 ? '+' : ''}${M.pct(rt)})</span>`;
-        subMeta = usd ? `${usd.toLocaleString('en-US', { minimumFractionDigits: 2 })} USD · 저장환율 ${(h.rate || (val / usd)).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}원` : '외화예금';
+        rightBadge = `<div>
+          <div class="fund-rate-hero ${pf >= 0 ? 'pos' : 'neg'}">${rt >= 0 ? '+' : ''}${M.pct(rt)}</div>
+          <div class="muted" style="text-align:right;font-size:11px;margin-top:2px">외화예금</div>
+        </div>`;
+        subLine = `<span class="${pf >= 0 ? 'pos' : 'neg'}" style="font-weight:750">환차 ${M.eokMan(pf, { sign: true })}</span>${usd ? `<span>· ${usd.toLocaleString('en-US', { maximumFractionDigits: 0 })} USD</span>` : ''}`;
         if (lm?.live) {
-          const cCls = lm.changePrice > 0 ? 'pos' : lm.changePrice < 0 ? 'neg' : '';
-          const arrow = lm.changePrice > 0 ? '▲' : lm.changePrice < 0 ? '▼' : '';
-          liveLine = `<div class="live-quote-line">
-            <span>실시간 <b>${fmtDec(lm.rate, 2)}원</b> <span class="${cCls}">${arrow}${fmtDec(Math.abs(lm.changePrice), 2)} (${lm.changeRate > 0 ? '+' : ''}${lm.changeRate}%)</span></span>
-            <span class="muted">환산 <b>${M.won(lm.liveVal)}</b></span>
+          const cCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
+          const arrow = lm.changeRate > 0 ? '▲' : lm.changeRate < 0 ? '▼' : '';
+          quoteBar = `<div class="live-quote-line">
+            <span>실시간 <b>${fmtDec(lm.rate, 1)}원</b> <span class="${cCls}">(${arrow}${Math.abs(lm.changeRate)}%)</span></span>
+            <span class="muted">환산 <b>${M.eokMan(lm.liveVal)}</b></span>
           </div>`;
         }
       } else {
-        pill = '<span class="chip">현금성 예수금</span>';
-        subMeta = '대기·입출금 계좌';
+        rightBadge = '<span class="chip">대기 현금</span>';
+        subLine = `<span>${M.won(val)} · 즉시 매수 가능 예수금</span>`;
       }
-      const actionsHtml = (needLink || canTrend || canDca || navUrl) ? `<div class="fund-actions">
-        ${needLink ? `<button type="button" class="chip tap-chip" data-link-fund="${origIdx}">🔍 펀드 연결</button>` : ''}
-        ${canTrend ? `<button type="button" class="chip tap-chip" data-trend-hold="${origIdx}">📈 기준가·추세</button>` : ''}
-        ${canDca ? `<button type="button" class="chip tap-chip" data-dca-jump="hold_${origIdx}">🧮 물타기 계산</button>` : ''}
-        ${navUrl ? `<a class="chip tap-chip" href="${esc(navUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none">네이버 증권 ↗</a>` : ''}
-      </div>` : '';
+
+      let btnRowHtml = '';
+      if (canTrend && canDca) {
+        btnRowHtml = `<div class="fund-btn-pair">
+          <button type="button" data-trend-hold="${origIdx}">📈 추세 그래프</button>
+          <button type="button" data-dca-jump="hold_${origIdx}">🧮 물타기</button>
+        </div>`;
+      } else if (canTrend) {
+        btnRowHtml = `<div class="fund-btn-pair single">
+          <button type="button" data-trend-hold="${origIdx}">📈 환율 추세 그래프</button>
+        </div>`;
+      } else if (needLink) {
+        btnRowHtml = `<div class="fund-btn-pair single">
+          <button type="button" data-link-fund="${origIdx}">🔍 네이버 펀드 연결</button>
+        </div>`;
+      }
 
       return `<div class="fund-card">
-        <div class="fund-top">
-          <div>
+        <div>
+          <div class="fund-top">
             <div class="fund-name">${nameHtml}</div>
-            ${h.account ? `<div class="fund-acct">${esc(h.account)}</div>` : ''}
+            ${rightBadge}
           </div>
-          <span class="chip">비중 ${weight.toFixed(1)}%</span>
+          <div class="fund-val-big" style="margin-top:8px" title="정확한 금액: ${esc(M.won(val))}">${M.eokMan(val)}</div>
+          <div class="fund-sub-line">${subLine}</div>
         </div>
-        <div class="fund-val">${M.won(val)}${lm?.live && Math.abs(lm.liveVal - val) >= 1000 ? ` <span class="muted" style="font-size:12.5px;font-weight:600">→ 실시간 ${M.won(lm.liveVal)}</span>` : ''}</div>
-        ${liveLine}
-        <div class="fund-meta">
-          <span class="muted">${esc(subMeta)}</span>
-          ${pill}
+        <div>
+          ${quoteBar}
+          <div class="mini-bar" style="margin-top:8px"><i style="width:${progressPct.toFixed(1)}%"></i></div>
+          ${btnRowHtml ? `<div style="margin-top:9px">${btnRowHtml}</div>` : ''}
         </div>
-        <div class="mini-bar"><i style="width:${weight.toFixed(1)}%"></i></div>
-        ${actionsHtml}
       </div>`;
     }).join('');
 
     const mktBusy = !!state.market?.loading;
-    const mktStatus = mktBusy ? '네이버·업비트 시세 조회 중…'
-      : mkt ? `네이버·업비트 실시간 연동됨${mkt.fx ? ` · $1 = ${fmtDec(mkt.fx.price, 1)}원` : ''}`
-      : (state.market?.error ? `시세 오류 (${state.market.error})` : '실시간 기준가·환율 대기');
+    const mktNote = mktBusy ? '시세 조회 중…'
+      : mkt ? `네이버·하나은행 연동${mkt.fx ? ` ($1=${fmtDec(mkt.fx.price, 1)}원)` : ''}`
+      : (state.market?.error ? '시세 연결 대기' : '');
 
     jbSpotlightHtml = `
     <div class="card">
-      <div class="card-head">
+      <div class="card-head" style="align-items:flex-start;margin-bottom:10px">
         <div>
-          <h2>전북은행 펀드 · 예금 · 외화 포트폴리오</h2>
-          <div class="muted">기준일 ${esc(inv.valuationDate || '-')} · 실제 순투입 원금 ${M.won(jbGroup.principal)} · ${esc(mktStatus)}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 style="font-size:17.5px;margin:0">전북은행 포트폴리오</h2>
+            ${mktNote ? `<span class="chip">${esc(mktNote)}</span>` : ''}
+          </div>
+          <div class="jb-headline">
+            <b class="big" title="${esc(M.won(jbGroup.value))}">${M.eokMan(jbGroup.value)}</b>
+            <span class="${jbGroup.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:800">${M.eokMan(jbGroup.profit, { sign: true })} (${jbGroup.rate >= 0 ? '+' : ''}${M.pct(jbGroup.rate)})</span>
+            <span class="muted">· 순투입 원금 ${M.eokMan(jbGroup.principal)} (기준일 ${esc(inv.valuationDate || '-')})</span>
+          </div>
         </div>
         <div class="btn-row">
-          <span class="gain-pill ${jbGroup.profit >= 0 ? 'pos' : 'neg'}" style="font-size:13px;padding:4px 10px">
-            순투입 대비 ${M.won(jbGroup.profit, { sign: true })} (${jbGroup.rate >= 0 ? '+' : ''}${M.pct(jbGroup.rate)})
-          </span>
-          <button type="button" class="btn" id="btnRefreshMarket" style="font-size:12.5px;padding:5px 11px" ${mktBusy ? 'disabled' : ''}>↻ 실시간 시세</button>
-          ${hasLiveDiff ? '<button type="button" class="btn btn-primary" id="btnApplyLiveMarket" style="font-size:12.5px;padding:5px 11px">시세로 평가액 갱신</button>' : ''}
-          ${editable() ? '<button type="button" class="btn btn-quiet" id="btnSearchFundAny" style="font-size:12.5px;padding:5px 10px">🔍 펀드 연결</button>' : ''}
-          <button type="button" class="btn btn-quiet" id="gotoMonthlyFromInvest" style="font-size:12.5px;padding:5px 10px">업데이트 ›</button>
+          <button type="button" class="btn" id="btnRefreshMarket" style="font-size:12.5px;padding:6px 11px" ${mktBusy ? 'disabled' : ''}>↻ 시세</button>
+          ${liveDiffCount ? `<button type="button" class="btn btn-primary" id="btnApplyLiveMarket" style="font-size:12.5px;padding:6px 12px">시세 반영 (${liveDiffCount})</button>` : ''}
+          ${editable() ? '<button type="button" class="btn btn-quiet" id="btnSearchFundAny" style="font-size:12.5px;padding:6px 10px">🔍 펀드 연결</button>' : ''}
+          <button type="button" class="btn btn-quiet" id="gotoMonthlyFromInvest" style="font-size:12.5px;padding:6px 10px">업데이트 ›</button>
         </div>
-      </div>
-      <div class="insight-strip" style="margin-bottom:8px">
-        <span class="insight-pill">계좌 총 평가액 <b>${M.won(jbGroup.value)}</b></span>
-        ${s.fund ? `<span class="insight-pill">펀드+저축 순손익 <b class="${s.fund.profit >= 0 ? 'pos' : 'neg'}">${M.won(s.fund.profit, { sign: true })} (${M.pct(s.fund.rate)})</b></span>` : ''}
-        ${s.fx ? `<span class="insight-pill">외화예금 손익 <b class="${s.fx.profit >= 0 ? 'pos' : 'neg'}">${M.won(s.fx.profit, { sign: true })}</b></span>` : ''}
       </div>
       <div class="fund-grid">${jbCards}</div>
     </div>`;
@@ -446,6 +465,23 @@ export function invest() {
   const secondaryItems = jbSpotlightHtml
     ? items.filter((o) => !['jeonbuk', 'jb_fund', 'jb_fx'].includes(o.key))
     : items;
+  const activeSecondary = secondaryItems.filter((o) => !o.soldOut && o.value > 0);
+  const soldSecondary = secondaryItems.filter((o) => o.soldOut || o.value <= 0);
+
+  const soldStripHtml = soldSecondary.map((o) => {
+    const singleH = (inv.holdings || []).filter((x) => (x.group || 'jeonbuk') === o.key);
+    const hObj = singleH.length === 1 ? singleH[0] : null;
+    const hIdx = hObj ? (inv.holdings || []).indexOf(hObj) : -1;
+    const lm = hObj ? M.holdingLiveMetrics(hObj, mkt) : null;
+    const prTxt = lm?.live && lm.price ? ` · 참고 현재가 1 ${esc(lm.symbol)} ${fmtInt(lm.price)}원 (${lm.changeRate > 0 ? '+' : ''}${lm.changeRate}%)` : '';
+    return `<div class="sold-strip">
+      <div>
+        <span class="badge badge-muted" style="margin-right:6px">전량 매도</span>
+        <b>${esc(o.label)}</b> · 누적 투입 ${M.eokMan(o.inflow)} 대비 실현 손익 <b class="${o.profit >= 0 ? 'pos' : 'neg'}">${M.eokMan(o.profit, { sign: true })} (${o.rate >= 0 ? '+' : ''}${M.pct(o.rate)})</b>${prTxt}
+      </div>
+      ${hIdx >= 0 && lm?.kind === 'crypto' ? `<button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">📈 시세 추세</button>` : ''}
+    </div>`;
+  }).join('');
 
   return `
   ${who ? `<div class="notice" style="margin-bottom:12px"><b>${esc(who)}</b> 지분 기준입니다. 공동명의 자산은 지분 비율만큼 계산됩니다.
@@ -453,59 +489,60 @@ export function invest() {
 
   <section class="wealth-hero">
     <div class="wh-main">
-      <div class="wh-kicker">${who ? `${esc(who)} 순자산` : '부부 통합 순자산'} (총자산 − 총대출)</div>
-      <div class="wh-val">${M.won(netWorth)}</div>
-      <div class="wh-sub">총자산 ${M.manwon(total.value)}원 − 대출 ${M.manwon(loanSum.balance)}원</div>
+      <div class="wh-kicker">${who ? `${esc(who)} 순자산` : '부부 통합 순자산'}</div>
+      <div class="wh-val" title="정확한 순자산: ${esc(M.won(netWorth))}">${M.eokMan(netWorth)}</div>
+      <div class="wh-sub">총자산 ${M.eokMan(total.value)} − 총대출 ${M.eokMan(loanSum.balance)}</div>
     </div>
     <div class="wh-box">
-      <div class="wh-kicker">금융·투자 자산 (부동산 제외)</div>
-      <div class="wh-num">${M.won(fin.value)}</div>
-      <div class="wh-pill ${fin.profit >= 0 ? 'up' : 'dn'}">
-        원금 대비 ${M.won(fin.profit, { sign: true })} (${fin.rate ? `${fin.rate >= 0 ? '+' : ''}${M.pct(fin.rate)}` : '0.0%'})
+      <div class="wh-box-top">
+        <div class="wh-kicker">금융·투자 자산</div>
+        <span class="wh-rate-badge ${fin.profit >= 0 ? 'up' : 'dn'}">${fin.rate ? `${fin.rate >= 0 ? '+' : ''}${M.pct(fin.rate)}` : '0.0%'}</span>
       </div>
+      <div class="wh-num" title="${esc(M.won(fin.value))}">${M.eokMan(fin.value)}</div>
+      <div class="wh-exact">원금 대비 ${M.eokMan(fin.profit, { sign: true })} (${M.won(fin.value)})</div>
     </div>
     <div class="wh-box">
       ${homeSummary ? `
-        <div class="wh-kicker">부동산 자산${who ? ' (지분 반영)' : ''}</div>
-        <div class="wh-num">${M.won(homeSummary.value)}</div>
-        <div class="wh-pill ${homeSummary.profit >= 0 ? 'up' : 'dn'}">
-          매입가 대비 ${M.won(homeSummary.profit, { sign: true })} (${homeSummary.rate ? `${homeSummary.rate >= 0 ? '+' : ''}${M.pct(homeSummary.rate)}` : '0.0%'})
+        <div class="wh-box-top">
+          <div class="wh-kicker">부동산 자산${who ? ' (지분)' : ''}</div>
+          <span class="wh-rate-badge ${homeSummary.profit >= 0 ? 'up' : 'dn'}">${homeSummary.rate ? `${homeSummary.rate >= 0 ? '+' : ''}${M.pct(homeSummary.rate)}` : '0.0%'}</span>
         </div>
+        <div class="wh-num" title="${esc(M.won(homeSummary.value))}">${M.eokMan(homeSummary.value)}</div>
+        <div class="wh-exact">매입가 대비 ${M.eokMan(homeSummary.profit, { sign: true })} (매입 ${M.eokMan(homeSummary.principal)})</div>
       ` : `
         <div class="wh-kicker">총 투입 원금 합계</div>
-        <div class="wh-num">${M.won(total.principal)}</div>
-        <div class="wh-pill ${total.profit >= 0 ? 'up' : 'dn'}">
-          누적 ${M.won(total.profit, { sign: true })}
-        </div>
+        <div class="wh-num">${M.eokMan(total.principal)}</div>
+        <div class="wh-exact">누적 손익 ${M.eokMan(total.profit, { sign: true })}</div>
       `}
     </div>
   </section>
 
   ${jbSpotlightHtml}
 
-  ${dcaSimulatorHtml()}
-
-  ${secondaryItems.length ? `<div class="grid assets" style="margin-bottom:14px">
-    ${secondaryItems.map((o) => tile(o.label, o)).join('')}
+  ${activeSecondary.length ? `<div class="grid assets" style="margin-bottom:12px">
+    ${activeSecondary.map((o) => tile(o.label, o)).join('')}
   </div>` : ''}
 
-  <div class="card">
-    <div class="card-head"><h2>자산별 투입 원금 대비 평가금액</h2><span class="muted">평가일 ${esc(inv.valuationDate || '-')}</span></div>
-    <div class="chart-box"><canvas id="chartInvest"></canvas></div>
-  </div>
+  ${soldStripHtml}
 
-  <div class="card">
-    <div class="card-head"><h2>보유 자산 전체 원장</h2>
-      ${editable() ? `<div class="btn-row"><button class="btn" id="addOther">+ 자산 추가</button>
-        <button class="btn btn-quiet" id="addHolding">+ 투자계좌 항목 추가</button></div>` : ''}</div>
-    ${editable() ? '' : lockNote('평가금액 및 원금')}
+  ${dcaSimulatorHtml()}
+
+  <details class="card fold" id="chartInvestFold" ${state.ui.chartInvestOpen ? 'open' : ''}>
+    <summary><h2>자산별 투입 원금 대비 평가 그래프</h2><span class="muted">막대 비교 차트 펼치기</span></summary>
+    <div class="chart-box"><canvas id="chartInvest"></canvas></div>
+  </details>
+
+  <details class="card fold" id="ledgerFold" ${(editable() || state.ui.ledgerOpen) ? 'open' : ''}>
+    <summary><h2>보유 자산 정밀 원장 (1원 단위 · 편집)</h2><span class="muted">${(inv.holdings?.length || 0) + (state.data.otherAssets?.length || 0)}개 항목</span></summary>
+    ${editable() ? `<div class="btn-row" style="margin-bottom:10px"><button class="btn" id="addOther">+ 자산 추가</button>
+      <button class="btn btn-quiet" id="addHolding">+ 투자계좌 항목 추가</button></div>` : lockNote('평가금액 및 원금')}
     <div class="table-wrap"><table class="sticky-first">
       <thead><tr><th>자산</th><th>구분</th><th>계좌·메모</th><th class="num">원금</th><th class="num">평가금액</th>
         <th class="num">${editable() ? '' : '손익'}</th></tr></thead>
       <tbody id="holdBody"></tbody></table></div>
-    ${editable() ? `<p class="muted" style="margin-top:8px">투자 묶음(전북·코인)의 순투입 원금은 아래 '원금 입금·출금 내역'으로 자동 계산됩니다.</p>`
-      : `<p class="muted" style="margin-top:8px">개별 펀드 손익은 재투자 원금(은행 매수원금) 기준이며, 계좌 전체 실제 투입금 대비 손익은 상단 포트폴리오 카드의 '순투입 대비' 수치가 정확합니다.</p>`}
-  </div>
+    ${editable() ? `<p class="muted" style="margin-top:8px">투자 묶음(전북·코인)의 순투입 원금은 아래 '원금 입금·출금 아카이브'로 자동 계산됩니다.</p>`
+      : `<p class="muted" style="margin-top:8px">개별 펀드 손익은 은행 매수원금(재투자 포함) 기준이며, 계좌 전체 실제 현금 투입금 대비 손익은 상단 전북은행 포트폴리오 요약 수치가 정확합니다.</p>`}
+  </details>
 
   <details class="card fold" id="flowFold" ${state.ui.flowsOpen ? 'open' : ''}>
     <summary><h2>원금 입금·출금 아카이브</h2><span class="muted">${(inv.flows || []).filter((f) => M.groupShare(f.group)).length}건</span></summary>
@@ -531,8 +568,19 @@ function mountInvest() {
   const inv = state.data.investment;
   const fold = document.getElementById('flowFold');
   if (fold) fold.ontoggle = () => { state.ui.flowsOpen = fold.open; saveUI(); };
+  const ledgerFold = document.getElementById('ledgerFold');
+  if (ledgerFold) ledgerFold.ontoggle = () => { if (!editable()) { state.ui.ledgerOpen = ledgerFold.open; saveUI(); } };
   const { s, items } = assetSummary();
-  investChart(document.getElementById('chartInvest'), items.filter((o) => o.chart).map((o) => ({ ...o, name: o.chart })));
+  const chartItems = items.filter((o) => o.chart).map((o) => ({ ...o, name: o.chart }));
+  const chartFold = document.getElementById('chartInvestFold');
+  if (chartFold) {
+    if (chartFold.open) investChart(document.getElementById('chartInvest'), chartItems);
+    chartFold.ontoggle = () => {
+      state.ui.chartInvestOpen = chartFold.open;
+      saveUI();
+      if (chartFold.open) requestAnimationFrame(() => investChart(document.getElementById('chartInvest'), chartItems));
+    };
+  }
 
   const groupOpts = (sel) => Object.keys(M.GROUP_NAMES)
     .map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(M.groupLabel(k))}</option>`).join('');
@@ -721,43 +769,87 @@ async function refreshLiveMarket({ force = false } = {}) {
   }
 }
 
-function applyLiveMarketToState() {
+function openLiveApplyModal() {
   const mkt = state.market?.data;
   if (!mkt) return;
   const inv = state.data.investment;
-  let changed = 0;
-  let latestFundDate = '';
-
-  (inv.holdings || []).forEach((h) => {
+  const candidates = [];
+  (inv.holdings || []).forEach((h, idx) => {
     const sh = M.groupShare(h.group) || 1;
     const lm = M.holdingLiveMetrics(h, mkt);
     if (!lm?.live || !(lm.liveVal > 0)) return;
-    const fullLiveVal = Math.round(lm.liveVal / sh);
-    if (Math.abs(fullLiveVal - (Number(h.value) || 0)) >= 100) {
-      h.value = fullLiveVal;
-      changed += 1;
-    }
-    if (h.kind === 'fx' && lm.rate > 0) h.rate = Number(lm.rate.toFixed(2));
-    if (h.kind === 'fund' && lm.tradeDate && lm.tradeDate > latestFundDate) latestFundDate = lm.tradeDate;
+    const oldFull = Math.round(Number(h.value) || 0);
+    const newFull = Math.round(lm.liveVal / sh);
+    if (Math.abs(newFull - oldFull) < 100) return;
+    const detail = h.kind === 'fx' ? `실시간 환율 ${lm.rate.toFixed(1)}원`
+      : h.kind === 'fund' ? `네이버 기준가 ${lm.basePrice.toLocaleString()}원 (${lm.tradeDate})`
+      : `업비트 실시간 ${lm.price.toLocaleString()}원`;
+    candidates.push({ idx, h, lm, oldFull, newFull, diff: newFull - oldFull, detail });
   });
 
-  if (!changed) {
-    toast('현재 평가금액이 이미 최신 시세와 일치합니다.');
+  if (!candidates.length) {
+    toast('현재 모든 자산 평가금액이 최신 시세와 일치합니다.');
     return;
   }
-  if (latestFundDate && (!inv.valuationDate || latestFundDate > inv.valuationDate)) {
-    inv.valuationDate = latestFundDate;
-  }
-  touch();
-  render();
-  toast(`실시간 시세로 ${changed}개 자산의 평가금액을 갱신했습니다.`);
+
+  const root = document.getElementById('modalRoot');
+  if (!root) return;
+  root.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'modal-backdrop';
+  box.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <h2>실시간 시세 반영 미리보기</h2>
+      <button type="button" class="btn btn-quiet" data-la-close aria-label="닫기">✕</button>
+    </div>
+    <p class="muted" style="margin-top:0">체크한 항목만 현재 실시간 시세로 평가금액을 갱신해 저장합니다.</p>
+    <div class="modal-list">
+      ${candidates.map((c, i) => `<label class="modal-row">
+        <input type="checkbox" data-la-i="${i}" checked>
+        <div class="modal-main">
+          <b>${esc(M.shortAssetTitle(c.h.name))}</b>
+          <small>${esc(c.detail)} · 기존 ${M.won(c.oldFull)} → <b>${M.won(c.newFull)}</b></small>
+        </div>
+        <div class="num ${c.diff >= 0 ? 'pos' : 'neg'}"><b>${M.won(c.diff, { sign: true })}</b></div>
+      </label>`).join('')}
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn btn-quiet" data-la-close>취소</button>
+      <button type="button" class="btn btn-primary" id="laConfirm">선택 항목 저장 반영</button>
+    </div>
+  </div>`;
+  root.appendChild(box);
+
+  const close = () => { document.removeEventListener('keydown', onKey); box.remove(); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  box.addEventListener('click', (e) => { if (e.target === box) close(); });
+  box.querySelectorAll('[data-la-close]').forEach((b) => { b.onclick = close; });
+
+  box.querySelector('#laConfirm').onclick = () => {
+    const picked = [...box.querySelectorAll('[data-la-i]:checked')].map((el) => candidates[Number(el.dataset.laI)]);
+    if (!picked.length) { close(); return; }
+    let latestFundDate = '';
+    picked.forEach((c) => {
+      c.h.value = c.newFull;
+      if (c.h.kind === 'fx' && c.lm.rate > 0) c.h.rate = Number(c.lm.rate.toFixed(2));
+      if (c.h.kind === 'fund' && c.lm.tradeDate && c.lm.tradeDate > latestFundDate) latestFundDate = c.lm.tradeDate;
+    });
+    if (latestFundDate && (!inv.valuationDate || latestFundDate > inv.valuationDate)) {
+      inv.valuationDate = latestFundDate;
+    }
+    touch();
+    close();
+    render();
+    toast(`시세 반영 완료: ${picked.map((c) => M.shortAssetTitle(c.h.name)).join(', ')}`);
+  };
 }
 
 function mountLiveMarketControls() {
   const btnRef = document.getElementById('btnRefreshMarket');
   if (btnRef) btnRef.onclick = () => refreshLiveMarket({ force: true });
   const btnApp = document.getElementById('btnApplyLiveMarket');
-  if (btnApp) btnApp.onclick = () => applyLiveMarketToState();
+  if (btnApp) btnApp.onclick = () => openLiveApplyModal();
   const btnAny = document.getElementById('btnSearchFundAny');
   if (btnAny) btnAny.onclick = () => openFundSearchModal(null);
 
@@ -1034,10 +1126,10 @@ function dcaSimulatorHtml() {
   if (cashAvailable > 0) quickAmts.push([cashAvailable, `저축예금 전액 (${M.manwon(cashAvailable)}원)`]);
 
   return `
-  <details class="card fold" id="dcaSimCard" ${state.ui.dcaOpen === false ? '' : 'open'}>
+  <details class="card fold" id="dcaSimCard" ${state.ui.dcaOpen ? 'open' : ''}>
     <summary>
-      <h2>물타기 · 반등 시뮬레이터</h2>
-      <span class="muted">실시간 기준가 · 내 추정 평단가 자동 반영</span>
+      <h2>🧮 물타기 · 반등 시뮬레이터</h2>
+      <span class="muted">펀드 카드에서 '물타기'를 누르거나 여기를 눌러 추가 매수 수익률 계산</span>
     </summary>
     <div class="row-2" style="align-items:start">
       <label class="field" style="margin-bottom:6px">시뮬레이션 대상 종목

@@ -241,12 +241,12 @@ p { margin: 6px 0; }
   align-items: stretch;
 }
 .wh-main { display: flex; flex-direction: column; justify-content: center; }
-.wh-main .wh-kicker { font-size: 12.5px; font-weight: 600; color: rgba(255,255,255,0.78); }
+.wh-main .wh-kicker { font-size: 13px; font-weight: 650; color: rgba(255,255,255,0.80); }
 .wh-main .wh-val {
-  font-size: 28px; font-weight: 850; letter-spacing: -0.03em; margin-top: 4px;
-  font-variant-numeric: tabular-nums;
+  font-size: clamp(27px, 2.7vw, 33px); font-weight: 850; letter-spacing: -0.03em; margin-top: 4px;
+  font-variant-numeric: tabular-nums; line-height: 1.18;
 }
-.wh-main .wh-sub { font-size: 12.5px; color: rgba(255,255,255,0.82); margin-top: 6px; }
+.wh-main .wh-sub { font-size: 12.5px; color: rgba(255,255,255,0.78); margin-top: 7px; font-variant-numeric: tabular-nums; }
 .wh-box {
   background: rgba(255, 255, 255, 0.10);
   border: 1px solid rgba(255, 255, 255, 0.17);
@@ -257,8 +257,16 @@ p { margin: 6px 0; }
   justify-content: space-between;
   gap: 6px;
 }
-.wh-box .wh-kicker { font-size: 12.5px; color: rgba(255,255,255,0.82); }
-.wh-box .wh-num { font-size: clamp(18.5px, 1.8vw, 21px); font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.wh-box-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wh-box .wh-kicker { font-size: 13px; font-weight: 650; color: rgba(255,255,255,0.84); }
+.wh-rate-badge {
+  font-size: 14px; font-weight: 800; padding: 3px 9px; border-radius: 8px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.wh-rate-badge.up { background: rgba(16, 185, 129, 0.28); color: #a7f3d0; }
+.wh-rate-badge.dn { background: rgba(248, 113, 113, 0.28); color: #fecaca; }
+.wh-box .wh-num { font-size: clamp(21px, 2.05vw, 24px); font-weight: 850; margin-top: 2px; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; }
+.wh-box .wh-exact { font-size: 12px; color: rgba(255,255,255,0.74); font-variant-numeric: tabular-nums; }
 .wh-pill {
   display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; align-self: flex-start;
   margin-top: 6px; padding: 7px 13px; border-radius: 10px;
@@ -277,15 +285,50 @@ p { margin: 6px 0; }
 .fund-card {
   background: var(--subtle);
   border: 1px solid var(--line);
-  border-radius: 13px;
-  padding: 13px 14px;
+  border-radius: 15px;
+  padding: 16px 17px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 10px;
 }
-.fund-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
-.fund-name { font-size: 14px; font-weight: 750; color: var(--text-primary); line-height: 1.35; }
-.fund-acct { font-size: 11.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.fund-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.fund-name { font-size: 16.5px; font-weight: 800; color: var(--text-primary); line-height: 1.3; letter-spacing: -0.02em; }
+.fund-acct { font-size: 12px; color: var(--text-muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.fund-rate-hero {
+  font-size: 21px; font-weight: 850; letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.15; text-align: right;
+}
+.fund-val-big {
+  font-size: 23.5px; font-weight: 850; letter-spacing: -0.03em; color: var(--text-primary);
+  font-variant-numeric: tabular-nums; line-height: 1.2;
+}
+.fund-sub-line {
+  font-size: 12.5px; color: var(--text-secondary); margin-top: 3px;
+  font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+.jb-headline {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 4px;
+  font-size: 15px; color: var(--text-secondary); font-variant-numeric: tabular-nums;
+}
+.jb-headline b.big { font-size: 21px; font-weight: 850; color: var(--text-primary); letter-spacing: -0.02em; }
+.fund-btn-pair {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 2px;
+}
+.fund-btn-pair.single { grid-template-columns: 1fr; }
+.fund-btn-pair button {
+  border: 1px solid var(--line); background: var(--surface-1); color: var(--text-primary);
+  font-family: inherit; font-size: 12.5px; font-weight: 700; padding: 7px 10px; border-radius: 9px;
+  cursor: pointer; transition: all .12s; white-space: nowrap;
+}
+.fund-btn-pair button:hover {
+  background: var(--brand-soft); color: var(--brand); border-color: color-mix(in srgb, var(--brand) 30%, var(--line));
+}
+.sold-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  background: var(--surface-1); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 15px; margin-bottom: 14px; font-size: 13px; color: var(--text-secondary);
+}
 .fund-val { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .fund-meta { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; flex-wrap: wrap; }
 .gain-pill {

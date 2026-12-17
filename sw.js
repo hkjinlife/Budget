@@ -3,7 +3,7 @@
 // 브라우저가 앱 코드를 10분씩 들고 있지 않도록, 매번 서버에 바뀌었는지 물어본다(no-cache).
 // 안 바뀌었으면 서버가 '그대로'라고만 답하므로 느려지지 않는다.
 // 라이브러리·아이콘은 "캐시 먼저" — 잘 바뀌지 않고 용량이 크다.
-const CACHE = 'budget-app-v11';
+const CACHE = 'budget-app-v12';
 const SHELL = [
   './',
   './index.html',
