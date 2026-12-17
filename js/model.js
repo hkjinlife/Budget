@@ -649,3 +649,392 @@ export function familyLoanInfo(l, asOf = new Date().toISOString().slice(0, 10)) 
 export function giftDropDate(g) {
   return addYears(g.date, 10);
 }
+
+/* ---------- 카드별 월간 사용량 추세 ---------- */
+export function cardMonthlyTrends({ anchorMonth = null, count = 6, includeOnce = false } = {}) {
+  const allMos = months();
+  if (!allMos.length) return { months: [], cards: [], monthTotals: [], onceExcludedSum: 0 };
+  const endIdx = anchorMonth && allMos.includes(anchorMonth) ? allMos.indexOf(anchorMonth) : allMos.length - 1;
+  const recentMos = allMos.slice(Math.max(0, endIdx - count + 1), endIdx + 1);
+  const yearMos = new Set(allMos.slice(Math.max(0, endIdx - 11), endIdx + 1));
+
+  const cardAccts = new Map();
+  (state.data.accounts || []).forEach((a) => {
+    if (a.type === 'card') cardAccts.set(a.id, a);
+  });
+
+  const byCard = new Map();
+  let onceExcludedSum = 0;
+  visibleTx().forEach((t) => {
+    if (!isSpend(t) || !t.accountId) return;
+    const acct = cardAccts.get(t.accountId);
+    if (!acct) return;
+    const mo = t.date.slice(0, 7);
+    if (!yearMos.has(mo) && !recentMos.includes(mo)) return;
+    const amt = -t.amount;
+    if (!includeOnce && majorOf(t.categoryId) === '일회성') {
+      if (recentMos.includes(mo)) onceExcludedSum += amt;
+      return;
+    }
+    let rec = byCard.get(acct.id);
+    if (!rec) {
+      rec = {
+        id: acct.id,
+        name: acct.name,
+        shortName: String(acct.name || '').replace(/\s*\(.*?\)\s*/g, '').trim() || acct.name,
+        owner: acct.owner,
+        byMonth: new Map(),
+        yearTotal: 0,
+      };
+      byCard.set(acct.id, rec);
+    }
+    if (yearMos.has(mo)) rec.yearTotal += amt;
+    rec.byMonth.set(mo, (rec.byMonth.get(mo) || 0) + amt);
+  });
+
+  const cards = [...byCard.values()]
+    .map((c) => {
+      const monthly = recentMos.map((m) => Math.round(c.byMonth.get(m) || 0));
+      const recentSum = monthly.reduce((s, v) => s + v, 0);
+      const activeMonths = monthly.filter((v) => v > 0).length || recentMos.length || 1;
+      const uLabel = state.ui.user === 'all' && c.owner && c.owner !== 'both' ? userName(c.owner) : '';
+      return {
+        id: c.id,
+        name: c.name,
+        shortName: c.shortName,
+        chartLabel: uLabel ? `${c.shortName}·${uLabel}` : c.shortName,
+        owner: c.owner,
+        monthly,
+        recentSum,
+        avg: Math.round(recentSum / activeMonths),
+        yearTotal: Math.round(c.yearTotal),
+        lastAmt: monthly[monthly.length - 1] || 0,
+      };
+    })
+    .filter((c) => c.recentSum !== 0 || c.yearTotal !== 0)
+    .sort((a, b) => (b.recentSum - a.recentSum) || (b.yearTotal - a.yearTotal));
+
+  const monthSums = recentMos.map((_, mi) => cards.reduce((s, c) => s + (c.monthly[mi] || 0), 0));
+  return { months: recentMos, cards, monthTotals: monthSums, yearMonthCount: yearMos.size, onceExcludedSum: Math.round(onceExcludedSum) };
+}
+
+/* ---------- 실시간 시세 매핑 · 물타기(추가 매수) 시뮬레이터 ---------- */
+// 공모펀드 상품명 기반 기본 온라인 선취형(A-e) 표준코드 자동 매칭 (신규 펀드는 앱 내 네이버 검색으로 직접 지정 가능)
+const PUBLIC_FUND_AE_CODES = [
+  ['미래에셋코어테크', 'K55301CW6391'],
+  ['필승코리아', 'K55232C99485'],
+  ['패러다임코리아', 'KR5210AG4747'],
+];
+
+export function resolveFundCode(h) {
+  if (!h) return '';
+  if (h.fundCode) return String(h.fundCode).trim().toUpperCase();
+  if (h.kind !== 'fund') return '';
+  const nm = String(h.name || '').replace(/\s+/g, '');
+  const hit = PUBLIC_FUND_AE_CODES.find(([kw]) => nm.includes(kw));
+  return hit ? hit[1] : '';
+}
+
+export function resolveCoinSymbol(h) {
+  if (!h) return '';
+  if (h.coinSymbol) return String(h.coinSymbol).trim().toUpperCase();
+  const nm = String(h.name || '');
+  if (/비트코인|\bBTC\b/i.test(nm)) return 'BTC';
+  if (/스텔라루멘|\bXLM\b/i.test(nm)) return 'XLM';
+  if (/이더리움|\bETH\b/i.test(nm)) return 'ETH';
+  return '';
+}
+
+export function naverMarketUrl(h) {
+  if (!h) return '';
+  if (h.kind === 'fx') return 'https://m.stock.naver.com/marketindex/exchange/FX_USDKRW';
+  const fCode = resolveFundCode(h);
+  if (fCode) return `https://m.stock.naver.com/domestic/fund/${encodeURIComponent(fCode)}/total`;
+  const cSym = resolveCoinSymbol(h);
+  if (cSym) return `https://upbit.com/exchange?code=CRIX.UPBIT.KRW-${encodeURIComponent(cSym)}`;
+  if (h.kind === 'fund' && h.name) return `https://m.stock.naver.com/search?q=${encodeURIComponent(h.name)}`;
+  return '';
+}
+
+/**
+ * 보유 항목(펀드·외화·코인)에 실시간 시세(state.market.data)를 결합해
+ * 현재 기준가, 내 추정 평단 기준가, 실시간 추정 평가금액을 계산한다.
+ */
+export function holdingLiveMetrics(h, marketData = state.market?.data) {
+  if (!h) return null;
+  const grp = h.group || 'jeonbuk';
+  const sh = groupShare(grp);
+  const savedVal = Math.round((Number(h.value) || 0) * sh);
+  const savedPrin = h.appPrincipal ? Math.round(Number(h.appPrincipal) * sh) : 0;
+  const url = naverMarketUrl(h);
+
+  if (h.kind === 'fund') {
+    const code = resolveFundCode(h);
+    const q = code ? marketData?.funds?.[code] : null;
+    if (!q || !q.basePrice) return { kind: 'fund', code, naverUrl: url, linked: !!code, live: false };
+    const valDate = state.data?.investment?.valuationDate || '';
+    const isNewerThanSaved = !valDate || !q.tradeDate || q.tradeDate > valDate;
+    const refPrice = isNewerThanSaved ? (q.refPrice > 0 ? q.refPrice : q.basePrice) : q.basePrice;
+    const myAvgNav = (savedPrin > 0 && savedVal > 0) ? (refPrice * (savedPrin / savedVal)) : null;
+    const liveVal = (isNewerThanSaved && savedVal > 0) ? Math.round(savedVal * (q.basePrice / refPrice)) : savedVal;
+    const liveProfit = savedPrin > 0 ? liveVal - savedPrin : null;
+    const liveRate = savedPrin > 0 ? liveProfit / savedPrin : null;
+    return {
+      kind: 'fund',
+      code,
+      linked: true,
+      live: true,
+      naverUrl: url,
+      officialName: q.fundName || h.fundOfficialName || h.name,
+      basePrice: q.basePrice,
+      changePrice: q.changePrice,
+      changeRate: q.changeRate,
+      tradeDate: q.tradeDate,
+      refPrice,
+      myAvgNav,
+      savedPrin,
+      savedVal,
+      liveVal,
+      liveProfit,
+      liveRate,
+      totalFee: q.totalFee,
+      companyName: q.companyName,
+    };
+  }
+
+  if (h.kind === 'fx') {
+    const fx = marketData?.fx;
+    const usd = (Number(h.usd) || 0) * sh;
+    if (!fx?.price || !(usd > 0)) return { kind: 'fx', naverUrl: url, live: false };
+    const liveVal = Math.round(usd * fx.price);
+    return {
+      kind: 'fx',
+      live: true,
+      naverUrl: url,
+      rate: fx.price,
+      changePrice: fx.changePrice,
+      changeRate: fx.changeRate,
+      tradedAt: fx.tradedAt,
+      source: fx.source,
+      usd,
+      savedVal,
+      liveVal,
+    };
+  }
+
+  const sym = resolveCoinSymbol(h);
+  if (sym) {
+    const cq = marketData?.coins?.[sym];
+    if (!cq?.price) return { kind: 'crypto', symbol: sym, naverUrl: url, live: false };
+    const qty = h.coinQty != null ? Number(h.coinQty) * sh : null;
+    const liveVal = qty != null ? Math.round(qty * cq.price) : savedVal;
+    const myAvgNav = (qty && qty > 0 && savedPrin > 0)
+      ? (savedPrin / qty)
+      : (savedPrin > 0 && savedVal > 0 ? cq.price * (savedPrin / savedVal) : null);
+    const liveProfit = savedPrin > 0 && liveVal > 0 ? liveVal - savedPrin : null;
+    const liveRate = savedPrin > 0 && liveVal > 0 ? liveProfit / savedPrin : null;
+    return {
+      kind: 'crypto',
+      symbol: sym,
+      live: true,
+      naverUrl: url,
+      price: cq.price,
+      changePrice: cq.changePrice,
+      changeRate: cq.changeRate,
+      qty,
+      myAvgNav,
+      savedPrin,
+      savedVal,
+      liveVal,
+      liveProfit,
+      liveRate,
+      source: cq.source,
+    };
+  }
+  return null;
+}
+
+export function dcaTargets() {
+  const inv = state.data.investment || { holdings: [], flows: [] };
+  const s = investSummary();
+  const mkt = state.market?.data || null;
+  const out = [];
+  let jbFundPrin = 0;
+  let jbFundVal = 0;
+  let jbFundCount = 0;
+  let jbCash = 0;
+
+  (inv.holdings || []).forEach((h, idx) => {
+    const grp = h.group || 'jeonbuk';
+    const sh = groupShare(grp);
+    if (!sh) return;
+    const savedVal = Math.round((Number(h.value) || 0) * sh);
+    if (h.kind === 'cash' && grp === 'jeonbuk') {
+      jbCash += savedVal;
+      return;
+    }
+    if (savedVal <= 0 || h.kind === 'fx' || h.kind === 'cash') return;
+    let prin = h.appPrincipal ? Math.round(Number(h.appPrincipal) * sh) : 0;
+    if (!prin) {
+      const same = (inv.holdings || []).filter((x) => (x.group || 'jeonbuk') === grp);
+      if (same.length === 1 && s.groups[grp]?.principal > 0) prin = s.groups[grp].principal;
+    }
+    if (prin <= 0) return;
+
+    const lm = holdingLiveMetrics(h, mkt);
+    const curVal = lm?.live && lm.liveVal > 0 ? lm.liveVal : savedVal;
+    const liveNav = lm?.live ? (lm.basePrice || lm.price || null) : null;
+    const myAvgNav = lm?.live && lm.myAvgNav ? lm.myAvgNav : 1000;
+    const curNav = liveNav || (1000 * (curVal / prin));
+
+    if (grp === 'jeonbuk' && h.kind === 'fund') {
+      jbFundPrin += prin;
+      jbFundVal += curVal;
+      jbFundCount += 1;
+    }
+    out.push({
+      id: `hold_${idx}`,
+      holdIdx: idx,
+      name: h.name,
+      officialName: lm?.officialName || h.name,
+      sub: h.account || groupLabel(grp),
+      principal: prin,
+      value: curVal,
+      savedValue: savedVal,
+      myAvgNav,
+      curNav,
+      isLive: !!liveNav,
+      navUnit: liveNav ? '원' : 'pt',
+      navDate: lm?.tradeDate || inv.valuationDate || '',
+      naverUrl: lm?.naverUrl || naverMarketUrl(h),
+    });
+  });
+
+  if (jbFundCount >= 2) {
+    out.push({
+      id: 'jb_funds_all',
+      name: `전북은행 펀드 ${jbFundCount}종 합산 (은행 매수원금 기준)`,
+      officialName: `전북은행 펀드 ${jbFundCount}종 합산`,
+      sub: '개별 펀드 매수원금·실시간 평가액 합계',
+      principal: jbFundPrin,
+      value: jbFundVal,
+      savedValue: jbFundVal,
+      myAvgNav: 1000,
+      curNav: 1000 * (jbFundVal / jbFundPrin),
+      isLive: !!mkt,
+      navUnit: 'pt',
+      navDate: inv.valuationDate || '',
+      naverUrl: '',
+    });
+  }
+  if (s.fund && s.fund.principal > 0 && s.fund.value > 0) {
+    out.push({
+      id: 'jb_net_inflow',
+      name: '전북은행 펀드+저축 전체 (실제 순투입 원금 기준)',
+      officialName: '전북은행 펀드+저축 전체',
+      sub: '재투자 제외 실제 입출금 원금 기준',
+      principal: s.fund.principal,
+      value: s.fund.value,
+      savedValue: s.fund.value,
+      myAvgNav: 1000,
+      curNav: 1000 * (s.fund.value / s.fund.principal),
+      isLive: false,
+      navUnit: 'pt',
+      navDate: inv.valuationDate || '',
+      naverUrl: '',
+    });
+  }
+
+  (state.data.otherAssets || []).forEach((a, idx) => {
+    const nm = a.name || '';
+    if (/아파트|주택|빌라|오피스텔|토지|부동산|청약/.test(nm)) return;
+    const sh = shareOf(a);
+    if (!sh) return;
+    const prin = Math.round((Number(a.principal) || 0) * sh);
+    const val = Math.round((Number(a.value) || 0) * sh);
+    if (prin <= 0 || val <= 0) return;
+    out.push({
+      id: `other_${idx}`,
+      name: nm,
+      officialName: nm,
+      sub: a.memo || '기타 투자자산',
+      principal: prin,
+      value: val,
+      savedValue: val,
+      myAvgNav: 1000,
+      curNav: 1000 * (val / prin),
+      isLive: false,
+      navUnit: 'pt',
+      navDate: a.updatedAt || inv.valuationDate || '',
+      naverUrl: '',
+    });
+  });
+
+  return { targets: out, cashAvailable: jbCash, valuationDate: inv.valuationDate || '' };
+}
+
+/**
+ * 실시간 기준가·내 추정 평균 기준가 자동 반영 물타기(추가 매수) 시뮬레이션
+ */
+export function dcaSimulate({ principal, value, addAmount = 10000000, myAvgNav = 1000, curNav = null, targetRatePct = -20 }) {
+  const P0 = Math.max(1, Number(principal) || 0);
+  const V0 = Math.max(1, Number(value) || 0);
+  const A = Math.max(0, Number(addAmount) || 0);
+
+  const baseMyNav = Number(myAvgNav) > 0 ? Number(myAvgNav) : 1000;
+  const curBuyNav = Number(curNav) > 0 ? Number(curNav) : baseMyNav * (V0 / P0);
+
+  const units0 = P0 / baseMyNav;
+  const addUnits = curBuyNav > 0 ? A / curBuyNav : 0;
+  const units1 = units0 + addUnits;
+  const newAvgNav = units1 > 0 ? (P0 + A) / units1 : baseMyNav;
+  const avgNavDropRate = baseMyNav > 0 ? (newAvgNav - baseMyNav) / baseMyNav : 0;
+
+  const profit0 = V0 - P0;
+  const rate0 = profit0 / P0;
+  const P1 = P0 + A;
+  const V1 = V0 + A;
+  const profit1 = V1 - P1;
+  const rate1 = profit1 / P1;
+  const rateDiff = rate1 - rate0;
+
+  const breakEven0 = profit0 < 0 ? (P0 - V0) / V0 : 0;
+  const breakEven1 = profit1 < 0 ? (P1 - V1) / V1 : 0;
+
+  const tgt = (Number(targetRatePct) || -20) / 100;
+  let requiredForTarget = null;
+  if (profit0 < 0 && tgt < 0 && rate0 < tgt) {
+    requiredForTarget = Math.max(0, Math.round((P0 - V0) / Math.abs(tgt) - P0));
+  } else if (profit0 < 0 && tgt < 0 && rate0 >= tgt) {
+    requiredForTarget = 0;
+  }
+
+  const scenarios = [-0.10, 0.10, 0.20, 0.30, 0.50].map((g) => {
+    const v0f = Math.round(V0 * (1 + g));
+    const pf0f = v0f - P0;
+    const r0f = pf0f / P0;
+    const v1f = Math.round(V1 * (1 + g));
+    const pf1f = v1f - P1;
+    const r1f = pf1f / P1;
+    return {
+      move: g,
+      navFuture: curBuyNav * (1 + g),
+      holdVal: v0f,
+      holdProfit: pf0f,
+      holdRate: r0f,
+      dcaVal: v1f,
+      dcaProfit: pf1f,
+      dcaRate: r1f,
+      extraGain: pf1f - pf0f,
+    };
+  });
+
+  return {
+    P0, V0, A, P1, V1,
+    baseMyNav, curBuyNav, newAvgNav, avgNavDropRate,
+    profit0, rate0, profit1, rate1, rateDiff,
+    breakEven0, breakEven1,
+    targetRate: tgt, requiredForTarget,
+    scenarios,
+  };
+}

@@ -43,13 +43,104 @@ function normalizeWorkerUrl(raw) {
   return String(raw || CONFIG.defaultWorkerUrl || '').trim().replace(/\/+$/, '');
 }
 
-function buildWorkerDriveUrl(baseUrl, { meta = false } = {}) {
+function buildWorkerEndpointUrl(baseUrl, pathname, params = {}) {
   const clean = normalizeWorkerUrl(baseUrl);
   if (!clean) throw new Error('중계기(Cloudflare Worker) 주소가 설정되지 않았습니다.');
-  const u = new URL(`${clean}/drive`);
+  const u = new URL(`${clean}${pathname}`);
   u.searchParams.set('app', CONFIG.appId || 'budget');
-  if (meta) u.searchParams.set('meta', '1');
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== false) u.searchParams.set(k, String(v));
+  });
   return u.toString();
+}
+
+function buildWorkerDriveUrl(baseUrl, { meta = false } = {}) {
+  return buildWorkerEndpointUrl(baseUrl, '/drive', meta ? { meta: '1' } : {});
+}
+
+/** 캡처 이미지를 전송 전 리사이즈·JPEG 변환하여 용량을 줄이고 EXIF 위치 메타데이터를 제거한다 */
+async function compressImageForOcr(file, maxEdge = 1600) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => {
+      const el = new Image();
+      el.onload = () => res(el);
+      el.onerror = () => rej(new Error(`${file.name}: 이미지를 읽지 못했습니다.`));
+      el.src = url;
+    });
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const comma = dataUrl.indexOf(',');
+    return {
+      name: file.name,
+      mimeType: 'image/jpeg',
+      dataBase64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 자산 캡처 사진들을 암호 인증된 Worker의 AI Vision으로 보내 금액·계좌번호를 읽어온다 (서버 저장 없음) */
+export async function ocrAssets(imageFiles) {
+  if (!isPermanentMode()) {
+    throw new Error('캡처 사진 자동 인식을 쓰려면 먼저 설정 탭에서 부부 암호 영구 동기화를 켜주세요.');
+  }
+  const images = [];
+  for (const f of imageFiles) {
+    images.push(await compressImageForOcr(f));
+  }
+  const r = await fetch(buildWorkerEndpointUrl(drive.workerUrl, '/ocr-assets'), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-App-Passcode': drive.passcode,
+    },
+    body: JSON.stringify({ images }),
+  });
+  if (r.status === 401) {
+    drive.authError = true;
+    throw new NeedLogin('접속 암호가 일치하지 않습니다.');
+  }
+  const json = await r.json().catch(() => null);
+  if (!r.ok || !json?.ok) {
+    throw new Error(json?.error || `캡처 이미지 판독에 실패했습니다 (${r.status})`);
+  }
+  return json.items || [];
+}
+
+/** 업로드한 원본 엑셀·캡처 파일들을 구글 드라이브 '자료/YYYY.MM' 폴더에 연·월별로 자동 보관한다 */
+export async function archiveFiles(ym, files) {
+  if (!isPermanentMode() || !files?.length) {
+    return { ok: false, skipped: true, reason: '영구 동기화가 연결되지 않아 원본 파일 드라이브 보관은 건너뛰었습니다.' };
+  }
+  const cleanYm = String(ym || '').trim().replace('-', '.');
+  const form = new FormData();
+  form.append('ym', cleanYm);
+  Array.from(files).forEach((f) => form.append('files', f, f.name));
+
+  const r = await fetch(buildWorkerEndpointUrl(drive.workerUrl, '/archive'), {
+    method: 'POST',
+    headers: { 'X-App-Passcode': drive.passcode },
+    body: form,
+  });
+  const json = await r.json().catch(() => null);
+  if (r.status === 501 && json?.code === 'ARCHIVE_NOT_CONFIGURED') {
+    return { ok: false, skipped: true, reason: json.error };
+  }
+  if (!r.ok || !json?.ok) {
+    throw new Error(json?.error || `원본 파일 보관 실패 (${r.status})`);
+  }
+  return json;
 }
 
 function fmtTime(iso) {
@@ -488,4 +579,56 @@ export async function push({ merge, force = false, interactive = true } = {}) {
   } finally {
     drive.busy = false; emitDrive();
   }
+}
+
+/* ---------- 네이버 증권·업비트 실시간 금융 시세·펀드 기준가 차트 조회 (/market) ---------- */
+export async function fetchMarket(params = {}) {
+  const qs = new URLSearchParams(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+  ).toString();
+  const wBase = normalizeWorkerUrl(drive.workerUrl);
+  const isLocal = typeof location !== 'undefined' && (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
+  const candidates = [];
+  if (isLocal) candidates.push(`/market?${qs}`);
+  if (wBase) candidates.push(`${wBase}/market?${qs}`);
+
+  let lastErr = null;
+  for (const url of candidates) {
+    try {
+      const r = await fetch(url, { cache: 'no-store' });
+      const j = await r.json().catch(() => null);
+      if (r.ok && j?.ok) return j;
+      lastErr = new Error(j?.error || `시세 서버 응답 오류 (${r.status})`);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  // 워커 재배포 전에도 환율·코인은 브라우저 직접 공개 API로 즉시 폴백
+  if ((params.action || 'snapshot') === 'snapshot') {
+    const [fxR, coinR] = await Promise.allSettled([
+      fetch('https://open.er-api.com/v6/latest/USD').then((r) => r.json()),
+      fetch('https://api.upbit.com/v1/ticker?markets=KRW-BTC,KRW-XLM').then((r) => r.json()),
+    ]);
+    const fx = fxR.status === 'fulfilled' && fxR.value?.rates?.KRW
+      ? { symbol: 'USDKRW', price: Number(fxR.value.rates.KRW), changePrice: 0, changeRate: 0, source: '글로벌 환율' }
+      : null;
+    const coins = {};
+    if (coinR.status === 'fulfilled' && Array.isArray(coinR.value)) {
+      coinR.value.forEach((it) => {
+        const sym = String(it.market || '').replace(/^KRW-/, '');
+        coins[sym] = {
+          symbol: sym,
+          price: Number(it.trade_price) || 0,
+          changePrice: Number(it.signed_change_price) || 0,
+          changeRate: Number(((Number(it.signed_change_rate) || 0) * 100).toFixed(2)),
+          source: '업비트 실시간',
+        };
+      });
+    }
+    if (fx || Object.keys(coins).length) {
+      return { ok: true, fallback: true, fx, coins, funds: {} };
+    }
+  }
+  throw lastErr || new Error('실시간 시세를 불러오지 못했습니다.');
 }

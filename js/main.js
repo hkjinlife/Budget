@@ -1,34 +1,48 @@
-// 앱 시작점: 데이터 불러오기 → 화면 그리기 → 탭·편집·저장·영구 동기화 연결
+// 앱 시작점: 데이터 불러오기 → 화면 그리기 → 5탭·편집·저장·영구 동기화 연결
 import { state, boot, onChange, save, saveUI, applyIncoming } from './store.js';
-import { render, renderUserSwitch, resetTab, toast, isAppUnlocked } from './views.js';
+import { render, renderUserSwitch, resetTab, normalizeView, toast, isAppUnlocked } from './views.js';
 import * as gd from './gdrive.js';
 
 const saveState = document.getElementById('saveState');
+const statusDot = document.getElementById('statusDot');
 const editBtn = document.getElementById('editBtn');
+
+function setDot(kind) {
+  if (!statusDot) return;
+  statusDot.className = kind ? `status-dot ${kind}` : 'status-dot';
+}
 
 function paintSaveState() {
   if (gd.drive.busy) {
     saveState.textContent = gd.drive.status;
     saveState.className = 'save-state';
+    setDot('dirty');
     return;
   }
   if (!isAppUnlocked()) {
     saveState.textContent = '잠금 상태';
     saveState.className = 'save-state';
+    setDot('locked');
     return;
   }
   if (state.dirty) {
-    saveState.textContent = '저장 안 됨';
+    saveState.textContent = '변경됨 · 자동 저장 대기';
     saveState.className = 'save-state dirty';
+    setDot('dirty');
   } else if (gd.isPermanentMode()) {
-    saveState.textContent = gd.drive.authError ? '암호 재확인 필요' : '영구 자동 동기화됨';
-    saveState.className = gd.drive.authError ? 'save-state dirty' : 'save-state saved';
+    const err = gd.drive.authError;
+    saveState.textContent = err ? '암호 재확인 필요' : '영구 자동 동기화됨';
+    saveState.className = err ? 'save-state dirty' : 'save-state saved';
+    setDot(err ? 'dirty' : '');
   } else if (gd.drive.fileId) {
-    saveState.textContent = gd.needsLogin() ? '재동기화 필요' : '구글 드라이브에 저장됨';
-    saveState.className = gd.needsLogin() ? 'save-state dirty' : 'save-state saved';
+    const need = gd.needsLogin();
+    saveState.textContent = need ? '재동기화 필요' : '구글 드라이브 동기화됨';
+    saveState.className = need ? 'save-state dirty' : 'save-state saved';
+    setDot(need ? 'dirty' : '');
   } else {
-    saveState.textContent = state.fileHandle ? '공유 폴더 파일에 저장됨' : '브라우저에 임시 저장됨';
+    saveState.textContent = state.fileHandle ? '공유 폴더 파일 연결됨' : '이 기기에 저장됨';
     saveState.className = 'save-state saved';
+    setDot('');
   }
 }
 
@@ -47,24 +61,20 @@ function scheduleDrivePush() {
   }, 3000);
 }
 
-/** 인증 확인이 필요할 때만 위쪽에 동기화 버튼을 보여준다 */
 const syncBtn = document.getElementById('syncBtn');
 function paintSyncBtn() {
   if (!syncBtn) return;
   const need = isAppUnlocked() && gd.needsLogin();
   syncBtn.hidden = !need;
-  if (gd.isPermanentMode()) {
-    syncBtn.textContent = '🔐 암호 재확인';
-  } else {
-    syncBtn.textContent = state.dirty ? '↻ 동기화 (저장할 것 있음)' : '↻ 동기화';
-  }
+  syncBtn.textContent = gd.isPermanentMode() ? '🔐 암호 확인' : (state.dirty ? '↻ 동기화 (저장 대기)' : '↻ 동기화');
 }
 
 async function syncNow() {
   if (gd.isPermanentMode()) {
-    state.ui.view = 'settings';
+    state.ui.view = 'manage';
+    state.ui.manageSub = 'settings';
     render();
-    toast('설정 탭에서 접속 암호를 다시 확인해 주세요.');
+    toast('동기화 설정에서 접속 암호를 다시 확인해 주세요.');
     return;
   }
   const r = await gd.pull({ merge: mergeIncoming, interactive: true });
@@ -73,7 +83,7 @@ async function syncNow() {
   paintSyncBtn();
   renderUserSwitch();
   render();
-  toast(r?.added ? `동기화했습니다. 새 거래 ${r.added}건` : '동기화했습니다.');
+  toast(r?.added ? `동기화 완료 · 새 거래 ${r.added}건` : '동기화했습니다.');
 }
 
 async function driveStart() {
@@ -95,10 +105,24 @@ async function driveStart() {
 
 function paintEditBtn() {
   const on = !!state.ui.edit;
-  editBtn.textContent = on ? '편집 끝내기' : '편집';
-  editBtn.classList.toggle('btn-primary', on);
-  editBtn.classList.toggle('btn-quiet', !on);
+  editBtn.textContent = on ? '편집 완료' : '편집';
+  editBtn.classList.toggle('is-on', on);
   editBtn.setAttribute('aria-pressed', String(on));
+}
+
+function bindNavContainer(containerId, selector) {
+  const nav = document.getElementById(containerId);
+  if (!nav) return;
+  nav.addEventListener('click', (e) => {
+    const b = e.target.closest(selector);
+    if (!b || !b.dataset.view) return;
+    state.ui.view = b.dataset.view;
+    state.ui.fromDash = false;
+    resetTab(b.dataset.view);
+    saveUI();
+    render();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  });
 }
 
 async function start() {
@@ -112,9 +136,9 @@ async function start() {
     });
   }
   await boot();
-  state.ui.edit = false;          // 열 때는 항상 보기 모드
-  // 열 때는 각 탭을 처음 화면(이번 달)으로. 가계부 입력 중이었으면 그대로 둔다 (다른 앱에 다녀와 새로 열려도 적던 내용이 남게)
-  ['entry', 'dashboard', 'report', 'transactions'].filter((v) => !(v === 'entry' && state.ui.view === 'entry')).forEach(resetTab);
+  state.ui.edit = false;
+  normalizeView();
+  resetTab('spend');
   onChange(paintSaveState);
   onChange(() => { if (state.dirty && !gd.drive.busy) scheduleDrivePush(); });
   gd.onDriveChange(paintSaveState);
@@ -126,21 +150,14 @@ async function start() {
   paintSaveState();
   paintEditBtn();
 
-  document.getElementById('tabs').addEventListener('click', (e) => {
-    const b = e.target.closest('.tab');
-    if (!b) return;
-    state.ui.view = b.dataset.view;
-    state.ui.fromDash = false;
-    resetTab(b.dataset.view);       // 탭을 누르면 늘 처음 화면 (가계부는 달력, 나머지는 이번 달)
-    saveUI();
-    render();
-  });
+  bindNavContainer('tabs', '.tab');
+  bindNavContainer('bottomTabs', '.bnav-item');
 
   editBtn.onclick = () => {
     state.ui.edit = !state.ui.edit;
     paintEditBtn();
     render();
-    if (state.ui.edit) toast('편집 모드입니다. 내역을 고칠 수 있습니다.');
+    if (state.ui.edit) toast('편집 모드입니다. 값과 내역을 수정할 수 있습니다.');
   };
 
   document.getElementById('saveBtn').onclick = async () => {
@@ -157,7 +174,6 @@ async function start() {
     } catch (e) { toast(e.message); }
   };
 
-  // 앱으로 돌아올 때 드라이브의 최신 내용을 받아온다
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && gd.drive.fileId && !state.dirty
         && !gd.drive.busy && state.ui.autoSync !== false) {
@@ -179,16 +195,15 @@ async function start() {
 
   driveStart();
 
-  // 오프라인에서도 열리도록 앱 파일을 캐시에 넣어둔다 (http/https일 때만 동작)
   if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !window.__SEED__) {
     navigator.serviceWorker.register('sw.js')
-      .catch((err) => console.warn('오프라인 캐시 등록 실패 — 앱 동작에는 지장 없음:', err.message));
+      .catch((err) => console.warn('오프라인 캐시 등록 실패 (앱 동작 지장 없음):', err.message));
   }
 }
 
 start().catch((e) => {
   document.getElementById('app').innerHTML =
     `<div class="card"><h2>시작하지 못했습니다</h2><p class="neg">${e.message}</p>
-     <p class="muted">설정 → 파일 가져오기로 데이터 파일을 직접 열어보세요.</p></div>`;
+     <p class="muted">업데이트 → 설정에서 데이터 파일을 직접 열어보세요.</p></div>`;
   console.error(e);
 });

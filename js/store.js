@@ -29,7 +29,7 @@ export const DEFAULT_CATEGORIES = [
   "id": "subscription",
   "name": "정기구독·디지털",
   "major": "고정비",
-  "keywords": "ANTHROPIC|MICROSOFT|DROPBOX|구글플레이|A1891|애플코리아|와우멤버십|코스트코연회비|LG전자구독료|한국교육방송|엘지전자_CNSPay|Disney|디즈니|넷플릭스|NETFLIX|유튜브|YOUTUBE|구글페이먼트|한글과컴퓨터|한컴|CLEVERBRIDGE|쿠팡플레이|티빙|웨이브|왓챠|멜론|스포티파이|SPOTIFY|APPLE\\.COM|ICLOUD|OPENAI|CHATGPT|NOTION|ADOBE"
+  "keywords": "ANTHROPIC|MICROSOFT|DROPBOX|구글플레이|A1891|애플코리아|와우멤버십|네이버플러스|코스트코연회비|LG전자구독료|한국교육방송|엘지전자_CNSPay|Disney|디즈니|넷플릭스|NETFLIX|유튜브|YOUTUBE|구글페이먼트|한글과컴퓨터|한컴|CLEVERBRIDGE|쿠팡플레이|티빙|웨이브|왓챠|멜론|스포티파이|SPOTIFY|APPLE\\.COM|ICLOUD|OPENAI|CHATGPT|NOTION|ADOBE"
  },
  {
   "id": "housing",
@@ -65,7 +65,7 @@ export const DEFAULT_CATEGORIES = [
   "id": "car_run",
   "name": "자동차-주유·통행료·주차",
   "major": "변동비",
-  "keywords": "주유소|도로|하이웨이|주차|이도밸류|타이어|카센터|정비|세차|오토오아시스|스피드메이트|블루핸즈|주차장"
+  "keywords": "주유소|도로|하이웨이|주차|이도밸류|타이어|카센터|정비|세차|소낙스|오토오아시스|스피드메이트|블루핸즈|주차장"
  },
  {
   "id": "transit",
@@ -89,7 +89,7 @@ export const DEFAULT_CATEGORIES = [
   "id": "kids",
   "name": "육아·교육",
   "major": "변동비",
-  "keywords": "식판|어린이집|유치원|학원|월드패밀리|잉글리쉬|키즈|아동|유아|학습지|튼튼영어|눈높이|구몬|장난감|토이"
+  "keywords": "식판|어린이집|유치원|학원|국제학교|월드패밀리|잉글리쉬|키즈|아동|유아|학습지|튼튼영어|눈높이|구몬|장난감|토이"
  },
  {
   "id": "leisure",
@@ -163,7 +163,7 @@ export const state = {
   data: null,
   fileHandle: null,
   dirty: false,
-  ui: { user: 'all', month: null, view: 'dashboard' },
+  ui: { user: 'all', month: null, view: 'invest' },
   listeners: [],
 };
 
