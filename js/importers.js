@@ -284,8 +284,9 @@ export function classifyBank(memo, amount) {
   const m = memo || '';
   const names = (state.data.users || []).map((u) => u.name).filter((n) => n && n.length >= 2);
   if (/펀드|환매|증권|CMS|연금저축|청약/.test(m)) return { type: 'investment' };
+  if (/카드환불|카드환급/.test(m) && amount > 0) return { type: 'card_payment', memo: '카드대금·환급' };
   if (/카드대금/.test(m) || (/카드/.test(m) && amount < 0)) return { type: 'card_payment' };
-  if (/대출|원리금/.test(m) && amount < 0) return { type: 'expense', categoryId: 'loan_interest' };
+  if (/대출|원리금|장학재단/.test(m) && amount < 0) return { type: 'expense', categoryId: 'loan_interest' };
   // 등록된 대출 계좌번호로 빠져나간 원리금 출금도 자동으로 대출이자로 분류
   if (amount < 0) {
     const cleanMemoDigits = m.replace(/\D/g, '');
@@ -302,9 +303,14 @@ export function classifyBank(memo, amount) {
       if (subRule) return { type: 'investment', memo: '주택청약' };
     }
   }
-  if (/이자|결산|캐시백/.test(m) && amount > 0) return { type: 'income', memo: '이자' };
-  if (/급여|월급|상여/.test(m) && amount > 0) return { type: 'income', memo: '급여' };
-  if (/네이버페이|카카오페이|페이충전/.test(m) && amount < 0) return { type: 'expense', categoryId: 'pay_unknown' };
+  if ((/이자|결산|캐시백/.test(m) || /^\d{2}\.\d{2}~\d{2}\.\d{2}/.test(m)) && amount > 0) {
+    return { type: 'income', memo: /캐시백/.test(m) ? '캐시백' : '이자' };
+  }
+  if (/급여|월급|상여|인센티/.test(m) && amount > 0) return { type: 'income', memo: /인센티/.test(m) ? '급여 · 인센티브' : '급여' };
+  if (/보험|화재|생명|손보|메리츠|METLIFE|메트라이프|예별/i.test(m) && amount > 0) {
+    return { type: 'income', memo: '보험금·환급 수령' };
+  }
+  if (/^(네이버페이|카카오페이|당근페이|페이충전)$/.test(m.trim()) && amount < 0) return { type: 'expense', categoryId: 'pay_unknown' };
   if (names.some((n) => m.includes(n))) return { type: 'transfer', memo: '본인·가족 계좌 이동' };
   // 사람 이름만 있는 입금(예: "홈) 홍길동")은 월급이 아니라 개인에게 받은 돈일 가능성이 높다 (단 '신한은행'→'은행' 같은 기관명 제외)
   const bare = m.replace(/^[^가-힣A-Za-z]*(홈|모|폰|인뱅|스뱅)?[)>\s]*/, '').replace(/^(신한|국민|우리|하나|농협|기업|K뱅|카카오|토스)/, '').trim();
@@ -332,8 +338,12 @@ function parseMyDataSignedAmount(raw, ioLabel) {
 
 function matchMyDataInstrument(instrument, kind, defaultOwner) {
   const raw = String(instrument || '').trim();
+  const rawDigits = raw.replace(/\D/g, '');
   const accts = state.data.accounts || [];
-  const owned = (pred) => accts.find((a) => a.owner === defaultOwner && pred(a)) || accts.find(pred) || null;
+  const okOwner = (a) => !defaultOwner || !a.owner || a.owner === defaultOwner || a.owner === 'both';
+  const owned = (pred) => accts.find((a) => a.owner === defaultOwner && pred(a))
+    || accts.find((a) => okOwner(a) && pred(a))
+    || null;
 
   if (kind === '카드' && /하이패스|hi-pass/i.test(raw)) {
     if (/American Express|현대/i.test(raw)) {
@@ -345,27 +355,35 @@ function matchMyDataInstrument(instrument, kind, defaultOwner) {
       || owned((a) => /하이패스/.test(a.name));
   }
 
-  const direct = matchAccount(raw);
-  if (direct && (!defaultOwner || direct.owner === defaultOwner || accts.filter((a) => a.name === direct.name).length === 1)) {
-    return direct;
-  }
+  const direct = accts.find((a) => okOwner(a) && (a.match || []).some((m) => {
+    const key = String(m).trim();
+    if (!key) return false;
+    const md = key.replace(/\D/g, '');
+    if (md) return rawDigits.includes(md);
+    return raw.includes(key);
+  })) || null;
+  if (direct) return direct;
+
   if (kind === '계좌') {
     if (/신한/.test(raw)) return owned((a) => a.type === 'bank' && /신한/.test(a.name));
     if (/전북|저축예금/.test(raw)) return owned((a) => a.type === 'bank' && /전북/.test(a.name));
-    return direct;
+    return null;
   }
   if (kind === '카드') {
+    if (/국민행복/.test(raw)) {
+      return owned((a) => a.type === 'card' && /국민행복/.test(a.name));
+    }
     if (/American Express|현대|Platinum/i.test(raw)) {
       return owned((a) => a.type === 'card' && /현대|아멕스|Platinum/i.test(a.name) && !/하이패스/.test(a.name));
     }
     if (/^EV$/i.test(raw) || /신한/.test(raw)) {
-      return owned((a) => a.type === 'card' && /신한|EV/i.test(a.name) && !/하이패스/.test(a.name));
+      return owned((a) => a.type === 'card' && /신한|EV/i.test(a.name) && !/하이패스|국민행복/.test(a.name));
     }
     if (/삼성|SFC|메리어트|본보이/i.test(raw)) {
-      return owned((a) => a.type === 'card' && /삼성|SFC|메리어트/i.test(a.name) && !/법인/.test(a.name));
+      return owned((a) => a.type === 'card' && /삼성|SFC|메리어트|본보이/i.test(a.name) && !/법인/.test(a.name));
     }
   }
-  return direct;
+  return null;
 }
 
 function minuteStamp(date, time) {
@@ -420,8 +438,9 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
     });
   });
 
-  // 1) 네이버페이 포인트를 함께 쓴 결제의 실제 판매처 힌트 수집 (분 단위 매칭)
+  // 1) 네이버페이 포인트·카카오페이 머니를 함께 쓴 결제의 실제 판매처 힌트 수집 (분 단위 매칭)
   const npayHints = new Map();
+  const kpayHints = new Map();
   rawRecs.forEach((r) => {
     if (r.kind === '페이' && /네이버페이\s*포인트/.test(r.instrument) && r.amount < 0 && r.merchant
         && !/적립|충전|소멸|전환|페이머니/.test(r.merchant)) {
@@ -429,6 +448,14 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
       for (const delta of [0, -1, 1]) {
         const key = `${r.date}|${min + delta}`;
         if (!npayHints.has(key)) npayHints.set(key, r.merchant);
+      }
+    }
+    if (r.kind === '페이' && /카카오페이/.test(r.instrument) && r.amount < 0 && r.merchant
+        && !/카카오페이|\*/.test(r.merchant)) {
+      const min = minuteStamp(r.date, r.time);
+      for (const delta of [0, -1, 1]) {
+        const key = `${r.date}|${min + delta}`;
+        if (!kpayHints.has(key)) kpayHints.set(key, r.merchant);
       }
     }
   });
@@ -448,6 +475,10 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
       skipped.push({ date: r.date, merchant: r.merchant, amount: 1, reason: '1원 계좌 인증' });
       return;
     }
+    if (r.kind === '카드' && Math.abs(r.amount) < 10 && !/[가-힣]/.test(r.merchant)) {
+      skipped.push({ date: r.date, merchant: r.merchant, amount: Math.abs(r.amount), reason: '해외 소액 가승인 인증' });
+      return;
+    }
     if (r.kind === '페이') {
       skipped.push({ date: r.date, merchant: `${r.instrument} · ${r.merchant}`, amount: Math.abs(r.amount), reason: '페이·포인트 내부 내역' });
       return;
@@ -462,7 +493,7 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
         jeonbukRows.push({ date: r.date, time: r.time, merchant: r.merchant, amount: r.amount });
         return;
       }
-      if (/^(종합계좌|생활통장|토스뱅크\s*통장|종합매매|WON\s*통장)|외화보통예금|외화\s*체인지업|트래블\s*외화/.test(r.instrument)) {
+      if (/^(종합계좌|생활통장|토스뱅크\s*통장|종합매매|WON\s*통장|주거래\s*하나\s*통장)|외화보통예금|외화\s*체인지업|트래블\s*외화/.test(r.instrument)) {
         skipped.push({ date: r.date, merchant: `${r.instrument} · ${r.merchant}`, amount: Math.abs(r.amount), reason: '통로·보조 계좌 이동' });
         return;
       }
@@ -475,7 +506,7 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
     }
   });
 
-  // 2) 카드 취소('취소') 중복 제거 및 정상 승인 건과 짝맞춤 소거
+  // 2) 카드 취소('취소') 중복 제거 및 정상 승인 건과 3단계(전액·분할전액·부분취소) 짝맞춤 소거
   const seenCancelDup = new Set();
   const uniqueCancels = cardCancels.filter((c) => {
     const k = `${c.date}|${c.time}|${c.instrument}|${c.merchant}|${c.amount}`;
@@ -485,8 +516,15 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
   });
 
   const canceledNormalSet = new Set();
+  const matchedCancelSet = new Set();
+  const normalAdjAmt = cardNormals.map((n) => (n.amount < 0 ? n.amount : -Math.abs(n.amount)));
+  const normalAdjMemo = cardNormals.map(() => '');
   const refundRows = [];
-  const normMerch = (s) => String(s || '').replace(/_가승인$/, '').replace(/\s+/g, '').toUpperCase();
+  const normMerch = (s) => String(s || '')
+    .replace(/_가승인$/, '')
+    .replace(/네이버파이낸셜(\(주\)|주식회사)?/g, '네이버페이')
+    .replace(/\s+/g, '')
+    .toUpperCase();
   const sameMerch = (a, b) => {
     const na = normMerch(a), nb = normMerch(b);
     if (!na || !nb) return false;
@@ -494,7 +532,8 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
     return na === nb || na.includes(nb) || nb.includes(na) || (pre >= 4 && na.slice(0, pre) === nb.slice(0, pre));
   };
 
-  uniqueCancels.forEach((c) => {
+  // 2-A) 1:1 전액 취소 짝맞춤
+  uniqueCancels.forEach((c, cIdx) => {
     const absAmt = Math.abs(c.amount);
     const isFx = !/[가-힣]/.test(c.merchant);
     const cStamp = `${c.date} ${c.time || '23:59'}`;
@@ -508,13 +547,14 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
       const gap = dayGap(n.date, c.date);
       if (gap > 35 || n.date > c.date) return;
       if (!sameMerch(n.merchant, c.merchant)) return;
-      const nAbs = Math.abs(n.amount);
+      const nAbs = Math.abs(normalAdjAmt[idx]);
       const amtOk = nAbs === absAmt || (isFx && Math.abs(nAbs - absAmt) <= Math.max(1000, absAmt * 0.03));
       if (amtOk && gap <= bestGap) { bestGap = gap; bestIdx = idx; }
     });
 
     if (bestIdx >= 0) {
       canceledNormalSet.add(bestIdx);
+      matchedCancelSet.add(cIdx);
       skipped.push({ date: c.date, merchant: c.merchant, amount: absAmt, reason: '승인 후 취소 상계' });
       return;
     }
@@ -527,15 +567,116 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
         && sameMerch(t.merchant, c.merchant)
         && (Math.abs(t.amount) === absAmt || (isFx && Math.abs(Math.abs(t.amount) - absAmt) <= absAmt * 0.03)));
       if (hitInApp) {
+        matchedCancelSet.add(cIdx);
         refundRows.push({
           date: c.date, time: c.time, merchant: hitInApp.merchant, amount: Math.abs(hitInApp.amount),
           cardRaw: c.instrument, accountId: acct.id, owner: acct.owner || defaultOwner,
           type: 'expense', categoryId: hitInApp.categoryId, memo: '이전 결제 취소·환불', source: 'import:마이데이터',
         });
+      }
+    }
+  });
+
+  // 2-B) 분할 취소 합산 전액 상계 (예: -18,330 결제 후 -13,000 취소 + -5,330 취소)
+  cardNormals.forEach((n, idx) => {
+    if (canceledNormalSet.has(idx) || n.amount >= 0) return;
+    const nAbs = Math.abs(normalAdjAmt[idx]);
+    const nStamp = `${n.date} ${n.time || '00:00'}`;
+    const cands = [];
+    uniqueCancels.forEach((c, cIdx) => {
+      if (matchedCancelSet.has(cIdx) || c.instrument !== n.instrument) return;
+      const cStamp = `${c.date} ${c.time || '23:59'}`;
+      if (n.date > c.date || dayGap(n.date, c.date) > 14) return;
+      if (nStamp > cStamp && c.time !== '00:00') return;
+      if (!sameMerch(n.merchant, c.merchant)) return;
+      cands.push({ c, cIdx });
+    });
+    if (cands.length < 2) return;
+    // 전체 후보 합 또는 같은 취소일자 그룹 합이 원결제 금액과 정확히 같으면 전액 상계
+    let hitGroup = cands.reduce((s, x) => s + Math.abs(x.c.amount), 0) === nAbs ? cands : null;
+    if (!hitGroup) {
+      const byDate = new Map();
+      cands.forEach((x) => {
+        const arr = byDate.get(x.c.date) || [];
+        arr.push(x);
+        byDate.set(x.c.date, arr);
+      });
+      for (const arr of byDate.values()) {
+        if (arr.length >= 2 && arr.reduce((s, x) => s + Math.abs(x.c.amount), 0) === nAbs) {
+          hitGroup = arr;
+          break;
+        }
+      }
+    }
+    if (hitGroup) {
+      canceledNormalSet.add(idx);
+      hitGroup.forEach(({ c, cIdx }) => {
+        matchedCancelSet.add(cIdx);
+        skipped.push({ date: c.date, merchant: c.merchant, amount: Math.abs(c.amount), reason: '분할 취소 전액 상계' });
+      });
+    }
+  });
+
+  // 2-C) 부분 취소 차감 (예: 네이버페이 -780,000 후 +690,000 취소 → -90,000, 전기차 선결제 -20,000 후 -11,350 취소 → -8,650)
+  uniqueCancels.forEach((c, cIdx) => {
+    if (matchedCancelSet.has(cIdx)) return;
+    const absAmt = Math.abs(c.amount);
+    const isEvPreauth = /자동차환경협회|충전|차저|차지비|볼트업|채비|파워큐브|에버온|일렉링크/.test(c.merchant);
+    const isOnlinePg = /쿠팡|네이버|11번가|지마켓|옥션|SSG|컬리|무신사|오늘의집|배민|우아한형제들|요기요|KCP|이니시스|나이스|토스페이/i.test(c.merchant);
+    if (c.amount > 0 || isEvPreauth) {
+      const cStamp = `${c.date} ${c.time || '23:59'}`;
+      let bestIdx = -1;
+      let bestGap = 999;
+      cardNormals.forEach((n, idx) => {
+        if (canceledNormalSet.has(idx) || n.instrument !== c.instrument || n.amount >= 0) return;
+        const nStamp = `${n.date} ${n.time || '00:00'}`;
+        if (n.date > c.date || (nStamp > cStamp && c.time !== '00:00')) return;
+        const gap = dayGap(n.date, c.date);
+        const maxGap = isEvPreauth ? 5 : (isOnlinePg ? 7 : 0);
+        if (gap > maxGap || !sameMerch(n.merchant, c.merchant)) return;
+        if (absAmt < Math.abs(normalAdjAmt[idx]) && gap <= bestGap) {
+          bestGap = gap;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx >= 0) {
+        const origAbs = Math.abs(normalAdjAmt[bestIdx]);
+        const nextAbs = origAbs - absAmt;
+        matchedCancelSet.add(cIdx);
+        if (nextAbs <= 0) {
+          canceledNormalSet.add(bestIdx);
+        } else {
+          normalAdjAmt[bestIdx] = -nextAbs;
+          normalAdjMemo[bestIdx] = `부분취소 반영 (원승인 ${origAbs.toLocaleString('ko-KR')}원 − 취소 ${absAmt.toLocaleString('ko-KR')}원)`;
+        }
+        skipped.push({ date: c.date, merchant: c.merchant, amount: absAmt, reason: '부분취소 차감 반영' });
         return;
       }
     }
     skipped.push({ date: c.date, merchant: c.merchant, amount: absAmt, reason: '가승인·미매입 취소' });
+  });
+
+  // 2-D) 체크카드·국민행복 바우처 중복 및 무출금 바우처 정리
+  cardNormals.forEach((r, idx) => {
+    if (canceledNormalSet.has(idx)) return;
+    if (!/체크|국민행복/.test(r.instrument)) return;
+    const rMin = minuteStamp(r.date, r.time);
+    const rAbs = Math.abs(normalAdjAmt[idx]);
+    const hitBank = bankRows.find((b) => !b._checkMatched && b.amount < 0
+      && b.date === r.date && Math.abs(minuteStamp(b.date, b.time) - rMin) <= 2
+      && Math.abs(b.amount) <= rAbs);
+    if (hitBank) {
+      hitBank._checkMatched = true;
+      hitBank._checkCardMerchant = r.merchant;
+      hitBank._checkVoucherDiff = rAbs - Math.abs(hitBank.amount);
+      canceledNormalSet.add(idx);
+      skipped.push({ date: r.date, merchant: r.merchant, amount: rAbs, reason: '체크카드 통장 실출금과 중복 제외' });
+      return;
+    }
+    if (/국민행복/.test(r.instrument)) {
+      canceledNormalSet.add(idx);
+      skipped.push({ date: r.date, merchant: r.merchant, amount: rAbs, reason: '국민행복 정부바우처 차감 (실출금 없음)' });
+    }
   });
 
   const outRows = [...refundRows];
@@ -552,19 +693,20 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
   cardNormals.forEach((r, idx) => {
     if (canceledNormalSet.has(idx)) return;
     const acct = matchMyDataInstrument(r.instrument, '카드', defaultOwner);
+    const adjAmount = normalAdjAmt[idx];
     if (acct && /후불하이패스|hi-pass/i.test(r.instrument) && r.payType !== '연회비') {
       const cutoff = monthlyHipassCutoff.get(acct.id);
       if (cutoff && r.date <= cutoff) {
-        skipped.push({ date: r.date, merchant: r.merchant, amount: Math.abs(r.amount), reason: '명세서 통행료 월합계 반영 구간' });
+        skipped.push({ date: r.date, merchant: r.merchant, amount: Math.abs(adjAmount), reason: '명세서 통행료 월합계 반영 구간' });
         return;
       }
     }
     let merchant = r.merchant;
     let hintCat = undefined;
-    if (merchant === '네이버페이') {
+    if (/^네이버(페이|파이낸셜)/.test(merchant)) {
       const shop = npayHints.get(`${r.date}|${minuteStamp(r.date, r.time)}`);
       if (shop) {
-        merchant = `네이버페이 (${shop})`;
+        merchant = `${merchant} (${shop})`;
         const g = guessCategory(shop);
         if (g !== 'etc') hintCat = g;
       }
@@ -572,36 +714,55 @@ function parseMyDataExcel(sheets, fileName = '', ownerHint = '') {
     if (r.payType === '연회비' || /연회비/.test(merchant)) hintCat = 'dues';
     if (/주차장/.test(r.biz || '')) hintCat ||= 'car_run';
     if (/지방세|국세/.test(r.biz || '')) hintCat ||= 'tax';
+    if (/한식|일식|중식|양식|음식점|치킨|분식|패스트푸드/.test(r.biz || '')) hintCat ||= 'food_dining';
+    if (/카페|제과|커피|편의점/.test(r.biz || '')) hintCat ||= 'food_cafe';
+    if (/항공사|숙박|호텔|여행/.test(r.biz || '')) hintCat ||= 'travel';
+    if (/병원|의원|약국/.test(r.biz || '')) hintCat ||= 'medical';
     if (/하이패스|hi-pass/i.test(r.instrument)) hintCat ||= 'car_run';
+    if (/^결제대행_[12]$/.test(merchant) && Math.abs(adjAmount) === 8000) hintCat ||= 'kids';
+    if (merchant === '자동결제' && Math.abs(adjAmount) === 8900) hintCat ||= 'subscription';
 
     outRows.push({
       date: r.date,
       time: r.time,
       merchant,
-      amount: r.amount < 0 ? r.amount : -Math.abs(r.amount),
+      amount: adjAmount,
       cardRaw: r.instrument,
       accountId: acct ? acct.id : '',
       owner: acct?.owner || defaultOwner,
       type: 'expense',
       categoryId: hintCat,
-      memo: '',
+      memo: normalAdjMemo[idx] || '',
       source: 'import:마이데이터',
     });
   });
 
   bankRows.forEach((r) => {
-    const cls = classifyBank(r.merchant, r.amount);
+    let merchant = r.merchant;
+    let extraMemo = '';
+    if (r._checkMatched && r._checkVoucherDiff > 0) {
+      extraMemo = `바우처 ${r._checkVoucherDiff.toLocaleString('ko-KR')}원 차감 후 실출금`;
+    }
+    const kShop = /^카카오페이$/.test(merchant) ? kpayHints.get(`${r.date}|${minuteStamp(r.date, r.time)}`) : '';
+    const cls = r._checkMatched
+      ? { type: 'expense', categoryId: guessCategory(r._checkCardMerchant || merchant), memo: '체크카드 결제' }
+      : classifyBank(merchant, r.amount);
+    if (kShop && cls.type === 'expense') {
+      const g = guessCategory(kShop);
+      if (g !== 'etc') cls.categoryId = g;
+      extraMemo = extraMemo ? `${extraMemo} · ${kShop}` : kShop;
+    }
     outRows.push({
       date: r.date,
       time: r.time,
-      merchant: r.merchant,
+      merchant,
       amount: r.amount,
       cardRaw: r.instrument,
       accountId: r.acct ? r.acct.id : '',
       owner: r.acct?.owner || defaultOwner,
       type: cls.type,
       categoryId: cls.categoryId,
-      memo: cls.memo || '',
+      memo: [cls.memo, extraMemo].filter(Boolean).join(' · '),
       source: 'import:마이데이터',
     });
   });
@@ -709,13 +870,14 @@ export function matchOcrAssetsToState(ocrItems = [], ownerHint = '') {
   const digitsOf = (s) => String(s || '').replace(/\D/g, '');
 
   // 1) 연금저축: 운용펀드 총액(pension_fund) + 미운용 예수금(pension_cash) 자동 합산
+  const okOtherOwner = (a) => !ownerHint || !a.owner || a.owner === ownerHint;
   const pensionItems = ocrItems.filter((it) => it.category === 'pension_fund' || it.category === 'pension_cash'
     || (/연금저축/.test(it.name || '') && it.category !== 'fund'));
   if (pensionItems.length) {
     const targetOther = others.find((a) => {
       const ad = digitsOf(a.account || a.memo);
-      return (ad.length >= 6 && pensionItems.some((p) => digitsOf(p.accountNumber).includes(ad))) || /연금/.test(a.name);
-    });
+      return ad.length >= 6 && pensionItems.some((p) => digitsOf(p.accountNumber).includes(ad));
+    }) || others.find((a) => okOtherOwner(a) && /연금/.test(a.name));
     if (targetOther) {
       // 동일 category·동일 금액 중복 제거 후 합산
       const uniq = new Map();
@@ -782,9 +944,17 @@ export function matchOcrAssetsToState(ocrItems = [], ownerHint = '') {
       return;
     }
 
-    // B) 주택청약
+    // B) 주택청약 (계좌번호 우선 → 소유자(ownerHint) 일치 우선)
     if (it.category === 'housing_sub' || /주택청약|청약종합/.test(it.name || '')) {
-      const idx = others.findIndex((a, i) => !usedOthers.has(i) && /청약/.test(a.name));
+      let idx = itemDigits.length >= 6
+        ? others.findIndex((a, i) => !usedOthers.has(i) && /청약/.test(a.name) && digitsOf(a.account || a.memo) && (itemDigits.includes(digitsOf(a.account || a.memo)) || digitsOf(a.account || a.memo).includes(itemDigits)))
+        : -1;
+      if (idx < 0 && ownerHint) {
+        idx = others.findIndex((a, i) => !usedOthers.has(i) && /청약/.test(a.name) && a.owner === ownerHint);
+      }
+      if (idx < 0) {
+        idx = others.findIndex((a, i) => !usedOthers.has(i) && /청약/.test(a.name) && okOtherOwner(a));
+      }
       if (idx >= 0) {
         usedOthers.add(idx);
         proposals.push({
@@ -804,9 +974,39 @@ export function matchOcrAssetsToState(ocrItems = [], ownerHint = '') {
       return;
     }
 
+    // B-2) 국내·해외 주식 증권 계좌 (otherAssets 내 주식·증권 항목과 매칭)
+    if (it.category === 'stock' || (/주식|종합매매/.test(it.name || '') && !/연금|펀드/.test(it.name || ''))) {
+      let idx = itemDigits.length >= 6
+        ? others.findIndex((a, i) => !usedOthers.has(i) && !/연금/.test(a.name) && /주식|증권/.test(a.name) && digitsOf(a.account || a.memo) && itemDigits.includes(digitsOf(a.account || a.memo)))
+        : -1;
+      if (idx < 0 && ownerHint) {
+        idx = others.findIndex((a, i) => !usedOthers.has(i) && !/연금/.test(a.name) && /주식|증권/.test(a.name) && a.owner === ownerHint);
+      }
+      if (idx < 0) {
+        idx = others.findIndex((a, i) => !usedOthers.has(i) && !/연금/.test(a.name) && /주식|증권/.test(a.name) && okOtherOwner(a));
+      }
+      if (idx >= 0) {
+        usedOthers.add(idx);
+        proposals.push({
+          targetType: 'otherAsset',
+          targetIndex: idx,
+          chkId: '',
+          label: others[idx].name,
+          subLabel: '주식·증권 평가금액',
+          oldValue: Number(others[idx].value) || 0,
+          newValue: val,
+          oldPrincipal: Number(others[idx].principal) || 0,
+          newPrincipal: Number(it.principal) > 0 ? Math.round(Number(it.principal)) : (Number(others[idx].principal) || 0),
+          hasPrincipal: true,
+          checked: true,
+        });
+      }
+      return;
+    }
+
     // C) 변액·저축성 보험 적립금
     if (it.category === 'insurance' || /변액|메트라이프|METLIFE/i.test(it.name || '')) {
-      const idx = others.findIndex((a, i) => !usedOthers.has(i) && /보험|변액/.test(a.name));
+      const idx = others.findIndex((a, i) => !usedOthers.has(i) && /보험|변액/.test(a.name) && okOtherOwner(a));
       if (idx >= 0) {
         usedOthers.add(idx);
         proposals.push({

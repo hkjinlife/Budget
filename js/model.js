@@ -72,7 +72,7 @@ export function guessCategory(merchant) {
   for (const id of [...order, ...rest]) {
     const c = categoryById(id);
     try {
-      if (c?.keywords && new RegExp(c.keywords).test(merchant)) return id;
+      if (c?.keywords && new RegExp(c.keywords, 'i').test(merchant)) return id;
     } catch { /* 설정에서 키워드를 잘못 적은 경우 건너뛴다 */ }
   }
   return 'etc';
@@ -265,12 +265,40 @@ export function insuranceSummary(txs = visibleTx()) {
     g.rows.push(t);
     map.set(key, g);
   });
+  let maxMo = '';
+  map.forEach((g) => {
+    const mo = g.last.slice(0, 7);
+    if (mo > maxMo) maxMo = mo;
+  });
+  const prevOf = (mo) => {
+    if (!mo) return '';
+    const [yy, mm] = mo.split('-').map(Number);
+    return mm === 1 ? `${yy - 1}-12` : `${yy}-${String(mm - 1).padStart(2, '0')}`;
+  };
+  const prevMo = prevOf(maxMo);
+
   const groups = [...map.values()].map((g) => {
-    const lastMonth = g.last.slice(0, 7);
-    const lastPays = g.rows.filter((t) => t.amount < 0 && t.date.startsWith(lastMonth)).map((t) => -t.amount).sort((a, b) => b - a);
-    return { ...g, accounts: [...g.accounts], regular: g.months.size >= 3, lastMonth, lastPays,
-      lastTotal: lastPays.reduce((s, a) => s + a, 0) };
-  }).sort((a, b) => b.total - a.total);
+    const rawLastMo = g.last.slice(0, 7);
+    const paysOf = (mo) => g.rows.filter((t) => t.amount < 0 && t.date.startsWith(mo)).map((t) => -t.amount).sort((a, b) => b - a);
+    let lastMonth = rawLastMo;
+    let lastPays = paysOf(rawLastMo);
+    // 월중 업데이트 시(예: 15일까지만 반영되어 20·25일 보험료가 아직 안 찍힌 달) 직전 온전한 달 금액을 대표 월납액으로 쓴다
+    if (rawLastMo === maxMo && prevMo && g.months.has(prevMo)) {
+      const prevPays = paysOf(prevMo);
+      if (prevPays.length > lastPays.length) {
+        lastMonth = prevMo;
+        lastPays = prevPays;
+      }
+    }
+    const active = !prevMo || rawLastMo >= prevMo;
+    const isMonthlyPattern = g.months.size >= 3 || (g.months.size >= 2 && g.months.has(maxMo) && g.months.has(prevMo));
+    const regular = active && isMonthlyPattern;
+    const transferred = !active && g.months.size >= 3;
+    return {
+      ...g, accounts: [...g.accounts], regular, transferred, lastMonth, lastPays,
+      lastTotal: lastPays.reduce((s, a) => s + a, 0),
+    };
+  }).sort((a, b) => (Number(b.regular) - Number(a.regular)) || (b.total - a.total));
   const regular = groups.filter((g) => g.regular);
   return {
     from, to, groups,
@@ -533,7 +561,12 @@ export function monthStatus(month) {
 export function findAsset(item) {
   const assets = state.data.otherAssets || [];
   const re = item.match ? new RegExp(item.match) : null;
-  return assets.find((a) => (re ? re.test(a.name) : a.name === item.name)) || null;
+  const hit = (a) => (re ? re.test(a.name) : a.name === item.name);
+  if (state.ui?.user && state.ui.user !== 'all') {
+    const owned = assets.find((a) => a.owner === state.ui.user && hit(a));
+    if (owned) return owned;
+  }
+  return assets.find(hit) || null;
 }
 
 /* ---------- 증여 ---------- */
@@ -1074,5 +1107,185 @@ export function dcaSimulate({ principal, value, addAmount = 10000000, myAvgNav =
     breakEven0, breakEven1,
     targetRate: tgt, requiredForTarget,
     scenarios,
+  };
+}
+
+/* ---------- 카드별 기간 결제 총액 · 실적 인정 추정 조회 ---------- */
+export function cardPerfTargets() {
+  const accts = (state.data.accounts || []).filter((a) => a.type === 'card' && !/법인/.test(a.name || ''));
+  const txs = (state.data.transactions || []).filter((t) => !t.deleted && !t.excluded && t.type === 'expense' && t.accountId);
+
+  const stats = new Map();
+  txs.forEach((t) => {
+    const s = stats.get(t.accountId) || { count: 0, first: '9999-99-99', last: '', sum: 0 };
+    s.count += 1;
+    s.sum += -t.amount;
+    if (t.date < s.first) s.first = t.date;
+    if (t.date > s.last) s.last = t.date;
+    stats.set(t.accountId, s);
+  });
+
+  const guessGoal = (nm) => {
+    if (/본보이|메리어트|프레스티지/i.test(nm)) return 12000000;
+    if (/현대|아멕스|Platinum/i.test(nm)) return 500000;
+    if (/EV|신한/i.test(nm)) return 300000;
+    return 500000;
+  };
+
+  const singleTargets = accts
+    .map((a) => {
+      const st = stats.get(a.id) || { count: 0, first: '', last: '', sum: 0 };
+      const short = String(a.name || '').replace(/\s*\(.*?\)\s*/g, '').trim() || a.name;
+      const ownerLbl = a.owner ? userName(a.owner) : '';
+      return {
+        id: a.id,
+        isGroup: false,
+        label: ownerLbl && !a.name.includes(ownerLbl) ? `${a.name} (${ownerLbl})` : a.name,
+        shortLabel: short,
+        owner: a.owner || '',
+        ownerLabel: ownerLbl,
+        accountIds: [a.id],
+        count: st.count,
+        firstDate: st.first === '9999-99-99' ? '' : st.first,
+        lastDate: st.last,
+        totalSum: st.sum,
+        defaultGoal: guessGoal(a.name || ''),
+        isAnnualCard: /본보이|메리어트|프레스티지/i.test(a.name || ''),
+      };
+    })
+    .filter((x) => x.count > 0 || !/체크/.test(x.label))
+    .sort((a, b) => (b.lastDate || '').localeCompare(a.lastDate || '') || (b.totalSum - a.totalSum));
+
+  const out = [...singleTargets];
+
+  const hyundaiCards = singleTargets.filter((c) => /현대|아멕스|Platinum/i.test(c.label));
+  if (hyundaiCards.length >= 2) {
+    const firsts = hyundaiCards.map((c) => c.firstDate).filter(Boolean).sort();
+    const lasts = hyundaiCards.map((c) => c.lastDate).filter(Boolean).sort();
+    out.push({
+      id: 'grp_hyundai',
+      isGroup: true,
+      label: '현대카드 합산 (본인·가족·하이패스)',
+      shortLabel: '현대카드 합산',
+      owner: 'all',
+      ownerLabel: '부부 합산',
+      accountIds: hyundaiCards.map((c) => c.id),
+      count: hyundaiCards.reduce((s, c) => s + c.count, 0),
+      firstDate: firsts[0] || '',
+      lastDate: lasts[lasts.length - 1] || '',
+      totalSum: hyundaiCards.reduce((s, c) => s + c.totalSum, 0),
+      defaultGoal: 500000,
+      isAnnualCard: false,
+    });
+  }
+
+  if (singleTargets.length >= 2) {
+    const firsts = singleTargets.map((c) => c.firstDate).filter(Boolean).sort();
+    const lasts = singleTargets.map((c) => c.lastDate).filter(Boolean).sort();
+    out.push({
+      id: 'grp_all_cards',
+      isGroup: true,
+      label: '전체 개인카드 합산',
+      shortLabel: '전체 카드',
+      owner: 'all',
+      ownerLabel: '전체',
+      accountIds: singleTargets.map((c) => c.id),
+      count: singleTargets.reduce((s, c) => s + c.count, 0),
+      firstDate: firsts[0] || '',
+      lastDate: lasts[lasts.length - 1] || '',
+      totalSum: singleTargets.reduce((s, c) => s + c.totalSum, 0),
+      defaultGoal: 2000000,
+      isAnnualCard: false,
+    });
+  }
+
+  return out;
+}
+
+export function cardPeriodSummary({
+  targetId,
+  fromDate = '',
+  toDate = '',
+  excludeAnnualFee = true,
+  excludeTax = true,
+  excludeHousing = false,
+  excludeInsurance = false,
+} = {}) {
+  const targets = cardPerfTargets();
+  const target = targets.find((t) => t.id === targetId) || targets[0] || null;
+  if (!target) {
+    return {
+      target: null, targets, fromDate, toDate, grossSum: 0, recognizedSum: 0, excludedSum: 0,
+      exclDetail: { annualFee: 0, tax: 0, housing: 0, insurance: 0 },
+      rows: [], byMonth: [], byCat: [], count: 0, recognizedCount: 0,
+    };
+  }
+
+  const idSet = new Set(target.accountIds);
+  const pool = target.id === 'grp_all_cards'
+    ? visibleTx()
+    : (state.data.transactions || []).filter((t) => !t.deleted);
+
+  let grossSum = 0;
+  let recognizedSum = 0;
+  let recognizedCount = 0;
+  const exclDetail = { annualFee: 0, tax: 0, housing: 0, insurance: 0 };
+  const byMonthMap = new Map();
+  const byCatMap = new Map();
+  const rows = [];
+
+  pool.forEach((t) => {
+    if (t.deleted || t.excluded || t.type !== 'expense' || !idSet.has(t.accountId)) return;
+    if (fromDate && t.date < fromDate) return;
+    if (toDate && t.date > toDate) return;
+
+    const amt = -t.amount;
+    grossSum += amt;
+
+    const merch = t.merchant || '';
+    const isAnnual = /연회비/.test(merch) || (t.categoryId === 'dues' && /연회비/.test(t.memo || ''));
+    const isTax = t.categoryId === 'tax' || t.categoryId === 'tax_big' || /지방세|국세|세입금|세무서/.test(merch);
+    const isHousing = t.categoryId === 'housing' || /아파트관리비|도시가스/.test(merch);
+    const isIns = t.categoryId === 'insurance';
+
+    let exclReason = '';
+    if (excludeAnnualFee && isAnnual) { exclReason = '연회비'; exclDetail.annualFee += amt; }
+    else if (excludeTax && isTax) { exclReason = '세금·공과금'; exclDetail.tax += amt; }
+    else if (excludeHousing && isHousing) { exclReason = '관리비·도시가스'; exclDetail.housing += amt; }
+    else if (excludeInsurance && isIns) { exclReason = '보험료'; exclDetail.insurance += amt; }
+
+    if (!exclReason) {
+      recognizedSum += amt;
+      if (amt > 0) recognizedCount += 1;
+      const mo = t.date.slice(0, 7);
+      byMonthMap.set(mo, (byMonthMap.get(mo) || 0) + amt);
+      const cid = t.categoryId || 'etc';
+      byCatMap.set(cid, (byCatMap.get(cid) || 0) + amt);
+    }
+
+    rows.push({ tx: t, amt, exclReason });
+  });
+
+  rows.sort((a, b) => (b.tx.date + (b.tx.time || '')).localeCompare(a.tx.date + (a.tx.time || '')));
+  const byMonth = [...byMonthMap.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([month, sum]) => ({ month, sum }));
+  const byCat = [...byCatMap.entries()]
+    .map(([id, sum]) => ({ id, name: categoryName(id), sum }))
+    .filter((x) => x.sum > 0)
+    .sort((a, b) => b.sum - a.sum);
+
+  return {
+    target,
+    targets,
+    fromDate,
+    toDate,
+    grossSum: Math.round(grossSum),
+    recognizedSum: Math.round(recognizedSum),
+    excludedSum: Math.round(grossSum - recognizedSum),
+    exclDetail,
+    rows,
+    count: rows.length,
+    recognizedCount,
+    byMonth,
+    byCat,
   };
 }

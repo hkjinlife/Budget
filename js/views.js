@@ -22,7 +22,7 @@ const catOptions = (sel) => M.categories().map((c) =>
 const txAmt = (t) => (t.amount > 0 ? M.won(t.amount, { sign: true }) : M.won(-t.amount));
 const TYPES = { expense: '소비', income: '수입', transfer: '계좌이체', investment: '투자', card_payment: '카드대금' };
 const editable = () => !!state.ui.edit;
-const newFilter = (month = '') => ({ month, type: 'expense', q: '', cat: '', major: '', acct: '' });
+const newFilter = (month = '') => ({ month, from: '', to: '', type: 'expense', q: '', cat: '', major: '', acct: '', accts: null });
 const acctShort = (id) => (id ? M.accountName(id).replace(/\s*\(.*\)/, '') : '');
 const acctLabel = (k) => (k === '_none' ? '현금·기타' : M.accountName(k));
 
@@ -63,6 +63,35 @@ export function resetTab(view) {
 }
 
 const lockNote = (what) => `<div class="notice" style="margin-bottom:10px">현재 <b>보기 모드</b>입니다. ${what} 수정은 상단 <b>편집</b> 버튼을 누르세요.</div>`;
+
+/** 상용 금융앱 스타일 공통 팝업·바텀시트 모달 헬퍼 */
+function openBankModal({ title, subtitle = '', size = '', bodyHtml = '', onMount = null }) {
+  const root = document.getElementById('modalRoot') || document.body;
+  const box = document.createElement('div');
+  box.className = 'modal-backdrop';
+  box.innerHTML = `<div class="modal${size ? ` ${size}` : ''}" role="dialog" aria-modal="true">
+    <div class="modal-head">
+      <div>
+        <h2>${esc(title)}</h2>
+        ${subtitle ? `<div class="modal-sub">${esc(subtitle)}</div>` : ''}
+      </div>
+      <button type="button" class="btn btn-quiet" data-bm-close aria-label="닫기" style="padding:4px 10px;font-size:16px">✕</button>
+    </div>
+    <div class="modal-body">${bodyHtml}</div>
+  </div>`;
+  root.appendChild(box);
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    box.remove();
+  };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  box.addEventListener('click', (e) => { if (e.target === box) close(); });
+  box.querySelectorAll('[data-bm-close]').forEach((b) => { b.onclick = close; });
+  const api = { box, close, q: (sel) => box.querySelector(sel), qa: (sel) => box.querySelectorAll(sel) };
+  if (onMount) onMount(api);
+  return api;
+}
 
 /* ================= 잠금 해제 · 첫 시작 게이트 ================= */
 export function welcome() {
@@ -216,6 +245,7 @@ function myOtherAssets() {
 const shareText = (share) => `공동 ${Math.round(share * 100)}%`;
 
 const otherKind = (name) => (/청약/.test(name) ? '청약' : /연금/.test(name) ? '연금'
+  : /주식|증권/.test(name) ? '주식'
   : /보험|변액/.test(name) ? '보험' : /아파트|부동산|주택|오피스텔|토지/.test(name) ? '부동산' : '기타');
 
 function assetSummary() {
@@ -232,9 +262,10 @@ function assetSummary() {
     items.push({ key: k, label: name, chart: short(name), ...g });
   });
   const others = myOtherAssets();
-  others.forEach(({ a, share, value, principal }) => {
+  others.forEach(({ a, i, share, value, principal }) => {
     items.push({
       key: `other_${a.name}`,
+      otherIdx: i,
       label: a.name + (share < 1 ? ` (${shareText(share)})` : ''),
       chart: short(a.name),
       kind: otherKind(a.name),
@@ -310,13 +341,13 @@ export function invest() {
       liveSub = `<div class="sub" style="margin-top:5px">현재가 <b>${prTxt}원</b> <span class="${chgCls}">(${chgSign}${lm.changeRate}%)</span>${
         lm.qty > 0 && Math.abs(lm.liveVal - lm.savedVal) >= 1000 ? ` · 실시간 <b>${M.eokMan(lm.liveVal)}</b>` : ''}</div>`;
     }
-    return `<div class="tile ${cls}" style="padding:15px 17px">
+    return `<div class="tile tap ${cls}" data-open-asset="${esc(o.key)}" style="padding:15px 17px" role="button" tabindex="0">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div class="label" style="font-size:14px;font-weight:750;color:var(--text-primary)">${titleHtml}</div>
-        ${rateTxt ? `<span class="fund-rate-hero ${o.profit >= 0 ? 'pos' : 'neg'}" style="font-size:17.5px">${rateTxt}</span>` : ''}
+        ${rateTxt ? `<span class="fund-rate-hero ${o.profit >= 0 ? 'pos' : 'neg'}" style="font-size:17.5px">${rateTxt}</span>` : '<span class="bank-chev">›</span>'}
       </div>
       <div class="value" style="font-size:22.5px;margin-top:6px" title="${esc(M.won(o.value))}">${M.eokMan(o.value)}</div>
-      ${o.noPrincipal ? '<div class="sub muted">원금 기록 없음</div>'
+      ${o.noPrincipal ? '<div class="sub muted">원금 기록 없음 · 눌러서 상세 보기</div>'
       : o.principal > 0 ? `<div class="sub" style="margin-top:4px"><span class="${o.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:700">${M.eokMan(o.profit, { sign: true })}</span> · 원금 ${M.eokMan(o.principal)}</div>`
       : `<div class="sub gain ${o.profit >= 0 ? 'pos' : 'neg'}">실현 손익 ${M.eokMan(o.profit, { sign: true })}</div>`}
       ${liveSub}
@@ -483,9 +514,16 @@ export function invest() {
     </div>`;
   }).join('');
 
+  const totalLedgerCount = (inv.holdings?.length || 0) + (state.data.otherAssets?.length || 0);
+  const totalFlowCount = (inv.flows || []).filter((f) => M.groupShare(f.group)).length;
+
   return `
   ${who ? `<div class="notice" style="margin-bottom:12px"><b>${esc(who)}</b> 지분 기준입니다. 공동명의 자산은 지분 비율만큼 계산됩니다.
     ${M.hasUnownedAssets() ? '소유자 미지정 자산은 전체 금액으로 표시됩니다.' : ''}</div>` : ''}
+  ${editable() ? `<div class="notice" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <span><b>편집 모드</b> · 개별 자산 카드를 누르거나 정밀 원장을 열어 평가금액·원금·항목을 수정할 수 있습니다.</span>
+    <button type="button" class="btn btn-primary" id="btnQuickOpenLedger" style="font-size:12px;padding:5px 11px">📋 정밀 원장 편집 열기</button>
+  </div>` : ''}
 
   <section class="wealth-hero">
     <div class="wh-main">
@@ -525,33 +563,392 @@ export function invest() {
 
   ${soldStripHtml}
 
-  ${dcaSimulatorHtml()}
+  <div class="menu-grid" style="margin-top:4px">
+    <button type="button" class="menu-tile" id="menuOpenDca">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🧮</div>
+        <div>
+          <div class="menu-tile-title">물타기 · 반등 시뮬레이터</div>
+          <div class="menu-tile-sub">실시간 기준가 연동 추가매수 수익률 예측</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuOpenInvestChart">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📊</div>
+        <div>
+          <div class="menu-tile-title">자산별 원금 · 평가 그래프</div>
+          <div class="menu-tile-sub">전체 포트폴리오 비교 막대 차트</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuOpenLedger">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📋</div>
+        <div>
+          <div class="menu-tile-title">1원 단위 보유자산 원장${editable() ? ' (편집)' : ''}</div>
+          <div class="menu-tile-sub">${totalLedgerCount}개 전체 자산 정밀 금액 · 추가/수정</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuOpenFlows">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">💸</div>
+        <div>
+          <div class="menu-tile-title">원금 입금 · 출금 아카이브</div>
+          <div class="menu-tile-sub">순투입 원금 산출 내역 ${totalFlowCount}건</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+  </div>`;
+}
 
-  <details class="card fold" id="chartInvestFold" ${state.ui.chartInvestOpen ? 'open' : ''}>
-    <summary><h2>자산별 투입 원금 대비 평가 그래프</h2><span class="muted">막대 비교 차트 펼치기</span></summary>
-    <div class="chart-box"><canvas id="chartInvest"></canvas></div>
-  </details>
+function openAssetDetailModal(assetKey) {
+  const { items } = assetSummary();
+  const item = items.find((x) => x.key === assetKey);
+  if (!item) return;
+  const inv = state.data.investment || { holdings: [], flows: [] };
+  const isOther = item.otherIdx != null;
+  const otherObj = isOther ? state.data.otherAssets[item.otherIdx] : null;
+  const singleH = !isOther ? (inv.holdings || []).filter((x) => (x.group || 'jeonbuk') === item.key) : [];
+  const holdObj = singleH.length === 1 ? singleH[0] : null;
+  const holdIdx = holdObj ? inv.holdings.indexOf(holdObj) : -1;
 
-  <details class="card fold" id="ledgerFold" ${(editable() || state.ui.ledgerOpen) ? 'open' : ''}>
-    <summary><h2>보유 자산 정밀 원장 (1원 단위 · 편집)</h2><span class="muted">${(inv.holdings?.length || 0) + (state.data.otherAssets?.length || 0)}개 항목</span></summary>
-    ${editable() ? `<div class="btn-row" style="margin-bottom:10px"><button class="btn" id="addOther">+ 자산 추가</button>
-      <button class="btn btn-quiet" id="addHolding">+ 투자계좌 항목 추가</button></div>` : lockNote('평가금액 및 원금')}
-    <div class="table-wrap"><table class="sticky-first">
-      <thead><tr><th>자산</th><th>구분</th><th>계좌·메모</th><th class="num">원금</th><th class="num">평가금액</th>
-        <th class="num">${editable() ? '' : '손익'}</th></tr></thead>
-      <tbody id="holdBody"></tbody></table></div>
-    ${editable() ? `<p class="muted" style="margin-top:8px">투자 묶음(전북·코인)의 순투입 원금은 아래 '원금 입금·출금 아카이브'로 자동 계산됩니다.</p>`
-      : `<p class="muted" style="margin-top:8px">개별 펀드 손익은 은행 매수원금(재투자 포함) 기준이며, 계좌 전체 실제 현금 투입금 대비 손익은 상단 전북은행 포트폴리오 요약 수치가 정확합니다.</p>`}
-  </details>
+  const dcaList = M.dcaTargets().targets;
+  const dcaHit = isOther
+    ? dcaList.find((t) => t.id === `other_${item.otherIdx}`)
+    : (holdIdx >= 0 ? dcaList.find((t) => t.id === `hold_${holdIdx}`) : null);
 
-  <details class="card fold" id="flowFold" ${state.ui.flowsOpen ? 'open' : ''}>
-    <summary><h2>원금 입금·출금 아카이브</h2><span class="muted">${(inv.flows || []).filter((f) => M.groupShare(f.group)).length}건</span></summary>
-    ${editable() ? '<div class="btn-row" style="margin-bottom:8px"><button class="btn" id="addFlow">+ 내역 추가</button></div>' : ''}
-    <p class="muted">외부 입금은 양수(+), 출금은 음수(−)입니다. '원금 반영'을 해제하면 계좌 내부 환전·이동으로 처리됩니다.</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th>날짜</th><th>내용</th><th>구분</th><th class="num">금액</th><th>원금 반영</th><th>메모</th>${editable() ? '<th></th>' : ''}</tr></thead>
-      <tbody id="flowBody"></tbody></table></div>
-  </details>`;
+  const hist = otherObj?.history ? [...otherObj.history].sort((a, b) => b.month.localeCompare(a.month)) : [];
+  const share = otherObj ? M.shareOf(otherObj) : 1;
+
+  openBankModal({
+    title: M.shortAssetTitle(item.label),
+    subtitle: otherObj
+      ? [otherKind(otherObj.name), otherObj.account, otherObj.memo, otherObj.updatedAt && `기준일 ${otherObj.updatedAt}`].filter(Boolean).join(' · ')
+      : [holdObj?.account, M.groupLabel(item.key)].filter(Boolean).join(' · '),
+    size: 'wide',
+    bodyHtml: `
+      <div class="grid" style="margin-bottom:12px">
+        <div class="tile">
+          <div class="label">현재 평가금액${share < 1 ? ` (${shareText(share)})` : ''}</div>
+          <div class="value">${M.eokMan(item.value)}</div>
+          <div class="sub">${M.won(item.value)}${share < 1 && otherObj ? ` (전체 ${M.won(otherObj.value)})` : ''}</div>
+        </div>
+        <div class="tile">
+          <div class="label">투입 원금</div>
+          <div class="value">${item.noPrincipal ? '-' : M.eokMan(item.principal)}</div>
+          <div class="sub">${item.noPrincipal ? '원금 기록 없음' : M.won(item.principal)}</div>
+        </div>
+        <div class="tile">
+          <div class="label">누적 평가손익</div>
+          <div class="value ${item.profit >= 0 ? 'pos' : 'neg'}">${item.noPrincipal ? '-' : M.eokMan(item.profit, { sign: true })}</div>
+          <div class="sub ${item.profit >= 0 ? 'pos' : 'neg'}">${item.rate != null && !item.noPrincipal ? `${item.rate >= 0 ? '+' : ''}${M.pct(item.rate)} (${M.won(item.profit, { sign: true })})` : '-'}</div>
+        </div>
+      </div>
+
+      ${otherObj ? `
+        <details class="card fold" ${editable() ? 'open' : ''} style="background:var(--subtle);margin-bottom:12px">
+          <summary><h2 style="font-size:14.5px">✏️ 평가금액 · 원금 빠른 수정${share < 1 ? ' (전체 100% 기준)' : ''}</h2><span class="muted">즉시 저장</span></summary>
+          <div class="row-2" style="margin-top:8px">
+            <label class="field">평가금액 (원${share < 1 ? ' · 전체 시세' : ''})
+              <input type="number" inputmode="numeric" id="adVal" value="${Number(otherObj.value) || 0}">
+            </label>
+            <label class="field">투입 원금 / 매입가 (원${share < 1 ? ' · 전체' : ''})
+              <input type="number" inputmode="numeric" id="adPrin" value="${Number(otherObj.principal) || 0}">
+            </label>
+          </div>
+          <label class="field">계좌 · 메모
+            <input id="adMemo" value="${esc(otherObj.memo || '')}" placeholder="선택 입력">
+          </label>
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="adSaveBtn">저장하기</button>
+          </div>
+        </details>
+      ` : ''}
+
+      ${hist.length ? `
+        <h3 style="margin:4px 0 8px">월별 평가 이력</h3>
+        <div class="table-wrap" style="margin-bottom:12px"><table>
+          <thead><tr><th>기준월</th><th class="num">평가금액${share < 1 ? ' (전체)' : ''}</th><th class="num">원금</th><th>기록일</th></tr></thead>
+          <tbody>${hist.map((h) => `<tr>
+            <td><b>${esc(h.month)}</b></td>
+            <td class="num"><b>${M.won(h.value)}</b></td>
+            <td class="num muted">${h.principal ? M.won(h.principal) : '-'}</td>
+            <td class="muted">${esc(h.at || '-')}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      ` : ''}
+
+      <div class="btn-row" style="justify-content:space-between">
+        <div class="btn-row">
+          ${holdIdx >= 0 && holdObj?.kind === 'crypto' ? `<button type="button" class="btn" id="adOpenTrend">📈 시세 추세 그래프</button>` : ''}
+          ${dcaHit ? `<button type="button" class="btn" id="adOpenDca">🧮 물타기 시뮬레이션</button>` : ''}
+        </div>
+        <button type="button" class="btn btn-quiet" data-bm-close>닫기</button>
+      </div>
+    `,
+    onMount: ({ q, close }) => {
+      if (q('#adSaveBtn') && otherObj) {
+        q('#adSaveBtn').onclick = () => {
+          const nv = Math.round(Number(q('#adVal').value) || 0);
+          const np = Math.round(Number(q('#adPrin').value) || 0);
+          otherObj.value = nv;
+          otherObj.principal = np;
+          otherObj.memo = q('#adMemo').value.trim();
+          otherObj.updatedAt = today();
+          const ym = today().slice(0, 7);
+          otherObj.history ||= [];
+          otherObj.history = otherObj.history.filter((x) => x.month !== ym);
+          otherObj.history.push({ month: ym, value: nv, ...(np > 0 ? { principal: np } : {}), at: today() });
+          touch();
+          close();
+          toast(`${M.shortAssetTitle(otherObj.name)} 금액을 업데이트했습니다.`);
+          render();
+        };
+      }
+      if (q('#adOpenTrend') && holdIdx >= 0) {
+        q('#adOpenTrend').onclick = () => { close(); openTrendModal(holdIdx); };
+      }
+      if (q('#adOpenDca') && dcaHit) {
+        q('#adOpenDca').onclick = () => { close(); openDcaModal(dcaHit.id); };
+      }
+    },
+  });
+}
+
+function openInvestChartModal() {
+  const { items } = assetSummary();
+  const chartItems = items.filter((o) => o.chart).map((o) => ({ ...o, name: o.chart }));
+  openBankModal({
+    title: '📊 자산별 투입 원금 대비 평가 그래프',
+    subtitle: '현재 선택된 사용자 지분 기준 원금과 평가금액 비교입니다',
+    size: 'xwide',
+    bodyHtml: `<div class="chart-box" style="height:340px"><canvas id="mChartInvest"></canvas></div>`,
+    onMount: ({ q }) => {
+      requestAnimationFrame(() => investChart(q('#mChartInvest'), chartItems));
+    },
+  });
+}
+
+function openAssetLedgerModal() {
+  const inv = state.data.investment ||= { holdings: [], flows: [] };
+  const groupOpts = (sel) => Object.keys(M.GROUP_NAMES)
+    .map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(M.groupLabel(k))}</option>`).join('');
+  const ownerOpts = (a) => {
+    const cur = a.shares ? 'joint' : a.owner || '';
+    return [['', '소유자 미지정'], ...state.data.users.map((u) => [u.id, u.name]), ['joint', '공동 (50:50)']]
+      .map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  };
+  const profitCell = (o) => (o && o.principal
+    ? `<td class="num ${o.profit >= 0 ? 'pos' : 'neg'}">${M.won(o.profit, { sign: true })}${o.rate != null ? ` (${M.pct(o.rate)})` : ''}</td>`
+    : '<td class="num muted">-</td>');
+
+  let localEdit = editable();
+
+  openBankModal({
+    title: '📋 보유 자산 정밀 원장 (1원 단위)',
+    subtitle: '모든 투자 계좌와 기타 자산의 1원 단위 원금·평가금액을 확인하고 수정합니다',
+    size: 'xwide',
+    bodyHtml: `<div id="mLedgerWrap"></div>`,
+    onMount: ({ q }) => {
+      const paint = () => {
+        const { s } = assetSummary();
+        const others = state.data.otherAssets || [];
+        const holdingResult = (h) => {
+          if (h.kind === 'fx') return s.fx;
+          if (h.kind === 'fund' && h.appPrincipal) {
+            const sh = M.groupShare(h.group);
+            const principal = Math.round(Number(h.appPrincipal) * sh);
+            const value = Math.round((Number(h.value) || 0) * sh);
+            return { principal, value, profit: value - principal, rate: (value - principal) / principal, bank: true };
+          }
+          const same = inv.holdings.filter((x) => (x.group || 'jeonbuk') === (h.group || 'jeonbuk'));
+          return same.length === 1 ? s.groups[h.group || 'jeonbuk'] : null;
+        };
+
+        const wrap = q('#mLedgerWrap');
+        wrap.innerHTML = `
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <div class="btn-row">
+              <button type="button" class="btn ${localEdit ? 'btn-primary' : ''}" id="mlToggleEdit">${localEdit ? '✓ 편집 완료' : '✏️ 원장 직접 편집'}</button>
+              ${localEdit ? `<button type="button" class="btn" id="mlAddOther">+ 기타자산 추가</button>
+                <button type="button" class="btn btn-quiet" id="mlAddHold">+ 투자계좌 항목 추가</button>` : ''}
+            </div>
+            <span class="muted">총 ${(inv.holdings.length + others.length)}개 항목</span>
+          </div>
+          <div class="table-wrap"><table class="sticky-first">
+            <thead><tr><th>자산</th><th>구분</th><th>계좌·메모</th><th class="num">원금</th><th class="num">평가금액</th>
+              <th class="num">${localEdit ? '' : '손익'}</th></tr></thead>
+            <tbody id="mlHoldBody"></tbody>
+          </table></div>
+          <p class="muted" style="margin-top:8px">개별 펀드 손익은 은행 매수원금(재투자 포함) 기준이며, 전북 계좌 전체 현금 투입금 대비 손익은 메인 화면 포트폴리오 요약 수치가 정확합니다.</p>
+        `;
+
+        const tbody = q('#mlHoldBody');
+        tbody.innerHTML = inv.holdings.map((h, i) => {
+          const sh = M.groupShare(h.group);
+          if (!localEdit && !sh) return '';
+          const r = holdingResult(h);
+          return localEdit ? `<tr data-hold-i="${i}">
+            <td><input data-f="name" value="${esc(h.name)}" style="min-width:170px"></td>
+            <td><select data-f="group">${groupOpts(h.group)}</select></td>
+            <td><input data-f="account" value="${esc(h.account || '')}" style="min-width:120px"></td>
+            <td class="num muted">원금 내역</td>
+            <td class="num"><input data-f="value" type="number" inputmode="numeric" value="${h.value}" style="min-width:120px;text-align:right"></td>
+            <td><button class="btn btn-quiet" data-f="del" type="button">✕</button></td></tr>`
+            : `<tr><td><b>${esc(h.name)}</b></td>
+            <td>${esc(M.groupLabel(h.group || 'jeonbuk'))}</td><td>${esc(h.account || '')}</td>
+            <td class="num">${r ? (r.soldOut ? `${M.won(r.inflow)}<div class="muted">누적 투입</div>`
+              : `${M.won(r.principal)}${r.bank ? '<div class="muted">은행 투자원금</div>' : ''}`)
+              : `<span class="muted">${h.kind === 'cash' ? '현금' : '-'}</span>`}</td>
+            <td class="num"><b>${M.won(Math.round((Number(h.value) || 0) * sh))}</b></td>${profitCell(r)}</tr>`;
+        }).join('') + others.map((a, i) => {
+          const sh = M.shareOf(a);
+          if (!localEdit && !sh) return '';
+          const k = localEdit ? 1 : sh;
+          const o = { principal: Math.round((Number(a.principal) || 0) * k), value: Math.round((Number(a.value) || 0) * k) };
+          o.profit = o.value - o.principal;
+          o.rate = o.principal > 0 ? o.profit / o.principal : null;
+          return localEdit ? `<tr data-other-i="${i}">
+            <td><input data-f="name" value="${esc(a.name)}" style="min-width:170px"></td>
+            <td><select data-f="owner">${ownerOpts(a)}</select><div class="muted">${otherKind(a.name)}</div></td>
+            <td><input data-f="memo" value="${esc(a.memo || '')}" style="min-width:120px"></td>
+            <td class="num"><input data-f="principal" type="number" inputmode="numeric" value="${o.principal}" style="min-width:120px;text-align:right"></td>
+            <td class="num"><input data-f="value" type="number" inputmode="numeric" value="${o.value}" style="min-width:120px;text-align:right"></td>
+            <td><button class="btn btn-quiet" data-f="del" type="button">✕</button></td></tr>`
+            : `<tr><td><b>${esc(a.name)}</b></td><td>${otherKind(a.name)}${sh < 1 ? `<div class="muted">${shareText(sh)}</div>` : ''}</td>
+            <td>${esc(a.memo || '')}${a.updatedAt ? ` <span class="muted">${esc(a.updatedAt.slice(5))}</span>` : ''}</td>
+            <td class="num">${o.principal ? M.won(o.principal) : '<span class="muted">-</span>'}</td>
+            <td class="num"><b>${M.won(o.value)}</b></td>${profitCell(o)}</tr>`;
+        }).join('');
+
+        q('#mlToggleEdit').onclick = () => { localEdit = !localEdit; paint(); };
+        if (q('#mlAddOther')) {
+          q('#mlAddOther').onclick = () => {
+            state.data.otherAssets ||= [];
+            state.data.otherAssets.push({ name: '새 자산', value: 0, principal: 0, memo: '', updatedAt: today() });
+            touch(); render(); paint();
+          };
+        }
+        if (q('#mlAddHold')) {
+          q('#mlAddHold').onclick = () => {
+            inv.holdings.push({ name: '새 보유 항목', account: '', group: 'jeonbuk', value: 0, kind: 'fund' });
+            touch(); render(); paint();
+          };
+        }
+        if (!localEdit) return;
+        tbody.querySelectorAll('tr').forEach((tr) => {
+          const isHold = tr.dataset.holdI !== undefined;
+          const arr = isHold ? inv.holdings : state.data.otherAssets;
+          const idx = Number(isHold ? tr.dataset.holdI : tr.dataset.otherI);
+          const obj = arr[idx];
+          tr.querySelectorAll('[data-f]').forEach((el) => {
+            const f = el.dataset.f;
+            if (f === 'del') {
+              el.onclick = () => {
+                if (!confirm(`'${obj.name}' 항목을 삭제할까요?`)) return;
+                arr.splice(idx, 1);
+                touch(); render(); paint();
+              };
+              return;
+            }
+            el.onchange = () => {
+              if (f === 'owner') {
+                delete obj.owner; delete obj.shares;
+                if (el.value === 'joint') obj.shares = Object.fromEntries(state.data.users.map((u) => [u.id, 1 / state.data.users.length]));
+                else if (el.value) obj.owner = el.value;
+                touch(); render(); paint();
+                return;
+              }
+              obj[f] = el.type === 'number' ? Number(el.value) || 0 : el.value;
+              if (!isHold && f === 'value') obj.updatedAt = today();
+              touch(); render(); paint();
+            };
+          });
+        });
+      };
+      paint();
+    },
+  });
+}
+
+function openFlowsModal() {
+  const inv = state.data.investment ||= { holdings: [], flows: [] };
+  const groupOpts = (sel) => Object.keys(M.GROUP_NAMES)
+    .map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(M.groupLabel(k))}</option>`).join('');
+  let localEdit = editable();
+
+  openBankModal({
+    title: '💸 원금 입금 · 출금 아카이브',
+    subtitle: '외부 입금은 양수(+), 출금은 음수(−)이며 계좌 내부 환전·이동은 원금 반영을 해제합니다',
+    size: 'xwide',
+    bodyHtml: `<div id="mFlowsWrap"></div>`,
+    onMount: ({ q }) => {
+      const paint = () => {
+        const list = [...(inv.flows || [])].sort((a, b) => b.date.localeCompare(a.date));
+        inv.flows = [...list].reverse();
+        const wrap = q('#mFlowsWrap');
+        wrap.innerHTML = `
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <div class="btn-row">
+              <button type="button" class="btn ${localEdit ? 'btn-primary' : ''}" id="mfToggleEdit">${localEdit ? '✓ 편집 완료' : '✏️ 내역 편집'}</button>
+              ${localEdit ? '<button type="button" class="btn" id="mfAddFlow">+ 입출금 추가</button>' : ''}
+            </div>
+            <span class="muted">최신순 표시 (${list.filter((f) => M.groupShare(f.group)).length}건)</span>
+          </div>
+          <div class="table-wrap" style="max-height:58vh;overflow:auto"><table>
+            <thead><tr><th>날짜</th><th>내용</th><th>구분</th><th class="num">금액</th><th>원금 반영</th><th>메모</th>${localEdit ? '<th></th>' : ''}</tr></thead>
+            <tbody id="mfBody"></tbody>
+          </table></div>
+        `;
+        const tbody = q('#mfBody');
+        tbody.innerHTML = inv.flows.map((f, i) => ({ f, i })).reverse().map(({ f, i }) => (localEdit ? `
+          <tr data-i="${i}">
+            <td><input data-f="date" type="date" value="${esc(f.date)}"></td>
+            <td><input data-f="memo" value="${esc(f.memo || '')}" style="min-width:150px"></td>
+            <td><select data-f="group">${groupOpts(f.group)}</select></td>
+            <td class="num"><input data-f="amount" type="number" inputmode="numeric" value="${f.amount}" style="min-width:120px;text-align:right"></td>
+            <td><input data-f="include" type="checkbox" ${f.include !== false ? 'checked' : ''}></td>
+            <td style="white-space:normal;max-width:220px"><span class="muted">${esc(f.note || '')}</span></td>
+            <td><button class="btn btn-quiet" data-f="del" type="button">✕</button></td>
+          </tr>` : !M.groupShare(f.group) ? '' : `
+          <tr><td>${esc(f.date)}</td><td style="white-space:normal;min-width:150px">${esc(f.memo || '')}</td>
+            <td>${esc(M.groupLabel(f.group || 'jeonbuk'))}</td>
+            <td class="num ${f.amount < 0 ? 'neg' : ''}"><b>${M.won(f.amount, { sign: true })}</b></td>
+            <td>${f.include !== false ? '○' : '<span class="muted">제외</span>'}</td>
+            <td style="white-space:normal;max-width:220px"><span class="muted">${esc(f.note || '')}</span></td></tr>`)).join('');
+
+        q('#mfToggleEdit').onclick = () => { localEdit = !localEdit; paint(); };
+        if (q('#mfAddFlow')) {
+          q('#mfAddFlow').onclick = () => {
+            inv.flows.push({ date: today(), amount: 0, group: 'jeonbuk', include: true, memo: '직접 입력', note: '' });
+            touch(); render(); paint();
+          };
+        }
+        if (!localEdit) return;
+        tbody.querySelectorAll('tr').forEach((tr) => {
+          const idx = Number(tr.dataset.i);
+          const obj = inv.flows[idx];
+          tr.querySelectorAll('[data-f]').forEach((el) => {
+            const f = el.dataset.f;
+            if (f === 'del') {
+              el.onclick = () => { if (confirm('이 내역을 삭제할까요?')) { inv.flows.splice(idx, 1); touch(); render(); paint(); } };
+            } else if (el.type === 'checkbox') {
+              el.onchange = () => { obj[f] = el.checked; touch(); render(); };
+            } else {
+              el.onchange = () => { obj[f] = el.type === 'number' ? Number(el.value) : el.value; touch(); render(); };
+            }
+          });
+        });
+      };
+      paint();
+    },
+  });
 }
 
 function mountInvest() {
@@ -565,172 +962,32 @@ function mountInvest() {
       window.scrollTo(0, 0);
     };
   }
-  const inv = state.data.investment;
-  const fold = document.getElementById('flowFold');
-  if (fold) fold.ontoggle = () => { state.ui.flowsOpen = fold.open; saveUI(); };
-  const ledgerFold = document.getElementById('ledgerFold');
-  if (ledgerFold) ledgerFold.ontoggle = () => { if (!editable()) { state.ui.ledgerOpen = ledgerFold.open; saveUI(); } };
-  const { s, items } = assetSummary();
-  const chartItems = items.filter((o) => o.chart).map((o) => ({ ...o, name: o.chart }));
-  const chartFold = document.getElementById('chartInvestFold');
-  if (chartFold) {
-    if (chartFold.open) investChart(document.getElementById('chartInvest'), chartItems);
-    chartFold.ontoggle = () => {
-      state.ui.chartInvestOpen = chartFold.open;
-      saveUI();
-      if (chartFold.open) requestAnimationFrame(() => investChart(document.getElementById('chartInvest'), chartItems));
+
+  document.querySelectorAll('[data-open-asset]').forEach((el) => {
+    el.onclick = (e) => {
+      if (e.target.closest('a, button')) return;
+      openAssetDetailModal(el.dataset.openAsset);
     };
-  }
-
-  const groupOpts = (sel) => Object.keys(M.GROUP_NAMES)
-    .map((k) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(M.groupLabel(k))}</option>`).join('');
-  const profitCell = (o) => (o && o.principal
-    ? `<td class="num ${o.profit >= 0 ? 'pos' : 'neg'}">${M.won(o.profit, { sign: true })}${o.rate != null ? ` (${M.pct(o.rate)})` : ''}</td>`
-    : '<td class="num muted">-</td>');
-
-  const holdingResult = (h) => {
-    if (h.kind === 'fx') return s.fx;
-    if (h.kind === 'fund' && h.appPrincipal) {
-      const sh = M.groupShare(h.group);
-      const principal = Math.round(Number(h.appPrincipal) * sh);
-      const value = Math.round((Number(h.value) || 0) * sh);
-      return { principal, value, profit: value - principal, rate: (value - principal) / principal, bank: true };
-    }
-    const same = inv.holdings.filter((x) => (x.group || 'jeonbuk') === (h.group || 'jeonbuk'));
-    return same.length === 1 ? s.groups[h.group || 'jeonbuk'] : null;
-  };
-
-  const ownerOpts = (a) => {
-    const cur = a.shares ? 'joint' : a.owner || '';
-    return [['', '소유자 미지정'], ...state.data.users.map((u) => [u.id, u.name]), ['joint', '공동 (50:50)']]
-      .map(([v, t]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
-  };
-
-  const draw = () => {
-    const ed = editable();
-    const others = state.data.otherAssets || [];
-    document.getElementById('holdBody').innerHTML = inv.holdings.map((h, i) => {
-      const sh = M.groupShare(h.group);
-      if (!ed && !sh) return '';
-      const r = holdingResult(h);
-      return ed ? `<tr data-hold-i="${i}">
-        <td><input data-f="name" value="${esc(h.name)}" style="min-width:170px"></td>
-        <td><select data-f="group">${groupOpts(h.group)}</select></td>
-        <td><input data-f="account" value="${esc(h.account || '')}" style="min-width:120px"></td>
-        <td class="num muted">원금 내역</td>
-        <td class="num"><input data-f="value" type="number" inputmode="numeric" value="${h.value}" style="min-width:120px;text-align:right"></td>
-        <td><button class="btn btn-quiet" data-f="del">✕</button></td></tr>`
-        : `<tr><td><b>${esc(h.name)}</b></td>
-        <td>${esc(M.groupLabel(h.group || 'jeonbuk'))}</td><td>${esc(h.account || '')}</td>
-        <td class="num">${r ? (r.soldOut ? `${M.won(r.inflow)}<div class="muted">누적 투입</div>`
-          : `${M.won(r.principal)}${r.bank ? '<div class="muted">은행 투자원금</div>' : ''}`)
-          : `<span class="muted">${h.kind === 'cash' ? '현금' : '-'}</span>`}</td>
-        <td class="num"><b>${M.won(Math.round((Number(h.value) || 0) * sh))}</b></td>${profitCell(r)}</tr>`;
-    }).join('') + others.map((a, i) => {
-      const sh = M.shareOf(a);
-      if (!ed && !sh) return '';
-      const k = ed ? 1 : sh;
-      const o = { principal: Math.round((Number(a.principal) || 0) * k), value: Math.round((Number(a.value) || 0) * k) };
-      o.profit = o.value - o.principal;
-      o.rate = o.principal > 0 ? o.profit / o.principal : null;
-      return ed ? `<tr data-other-i="${i}">
-        <td><input data-f="name" value="${esc(a.name)}" style="min-width:170px"></td>
-        <td><select data-f="owner">${ownerOpts(a)}</select><div class="muted">${otherKind(a.name)}</div></td>
-        <td><input data-f="memo" value="${esc(a.memo || '')}" style="min-width:120px"></td>
-        <td class="num"><input data-f="principal" type="number" inputmode="numeric" value="${o.principal}" style="min-width:120px;text-align:right"></td>
-        <td class="num"><input data-f="value" type="number" inputmode="numeric" value="${o.value}" style="min-width:120px;text-align:right"></td>
-        <td><button class="btn btn-quiet" data-f="del">✕</button></td></tr>`
-        : `<tr><td><b>${esc(a.name)}</b></td><td>${otherKind(a.name)}${sh < 1 ? `<div class="muted">${shareText(sh)}</div>` : ''}</td>
-        <td>${esc(a.memo || '')}${a.updatedAt ? ` <span class="muted">${esc(a.updatedAt.slice(5))}</span>` : ''}</td>
-        <td class="num">${o.principal ? M.won(o.principal) : '<span class="muted">-</span>'}</td>
-        <td class="num"><b>${M.won(o.value)}</b></td>${profitCell(o)}</tr>`;
-    }).join('');
-    if (!ed) return;
-    document.querySelectorAll('#holdBody tr').forEach((tr) => {
-      const isHold = tr.dataset.holdI !== undefined;
-      const arr = isHold ? inv.holdings : state.data.otherAssets;
-      const idx = Number(isHold ? tr.dataset.holdI : tr.dataset.otherI);
-      const obj = arr[idx];
-      tr.querySelectorAll('[data-f]').forEach((el) => {
-        const f = el.dataset.f;
-        if (f === 'del') {
-          el.onclick = () => {
-            if (!confirm(`'${obj.name}' 항목을 삭제할까요?`)) return;
-            arr.splice(idx, 1);
-            touch(); render();
-          };
-          return;
-        }
-        el.onchange = () => {
-          if (f === 'owner') {
-            delete obj.owner; delete obj.shares;
-            if (el.value === 'joint') obj.shares = Object.fromEntries(state.data.users.map((u) => [u.id, 1 / state.data.users.length]));
-            else if (el.value) obj.owner = el.value;
-            touch(); render();
-            return;
-          }
-          obj[f] = el.type === 'number' ? Number(el.value) || 0 : el.value;
-          if (!isHold && f === 'value') obj.updatedAt = today();
-          touch(); render();
-        };
-      });
-    });
-  };
-
-  const drawFlow = () => {
-    const ed = editable();
-    const list = [...inv.flows].sort((a, b) => a.date.localeCompare(b.date));
-    inv.flows = list;
-    document.getElementById('flowBody').innerHTML = list.map((f, i) => (ed ? `
-      <tr data-i="${i}">
-        <td><input data-f="date" type="date" value="${esc(f.date)}"></td>
-        <td><input data-f="memo" value="${esc(f.memo || '')}" style="min-width:150px"></td>
-        <td><select data-f="group">${groupOpts(f.group)}</select></td>
-        <td class="num"><input data-f="amount" type="number" inputmode="numeric" value="${f.amount}" style="min-width:120px;text-align:right"></td>
-        <td><input data-f="include" type="checkbox" ${f.include !== false ? 'checked' : ''}></td>
-        <td style="white-space:normal;max-width:220px"><span class="muted">${esc(f.note || '')}</span></td>
-        <td><button class="btn btn-quiet" data-f="del">✕</button></td>
-      </tr>` : !M.groupShare(f.group) ? '' : `
-      <tr><td>${esc(f.date)}</td><td style="white-space:normal;min-width:150px">${esc(f.memo || '')}</td>
-        <td>${esc(M.groupLabel(f.group || 'jeonbuk'))}</td>
-        <td class="num ${f.amount < 0 ? 'neg' : ''}">${M.won(f.amount, { sign: true })}</td>
-        <td>${f.include !== false ? '○' : '<span class="muted">제외</span>'}</td>
-        <td style="white-space:normal;max-width:220px"><span class="muted">${esc(f.note || '')}</span></td></tr>`)).join('');
-    if (!ed) return;
-    document.querySelectorAll('#flowBody tr').forEach((tr) => {
-      const obj = inv.flows[Number(tr.dataset.i)];
-      tr.querySelectorAll('[data-f]').forEach((el) => {
-        const f = el.dataset.f;
-        if (f === 'del') {
-          el.onclick = () => { if (confirm('이 내역을 삭제할까요?')) { inv.flows.splice(Number(tr.dataset.i), 1); touch(); render(); } };
-        } else if (el.type === 'checkbox') {
-          el.onchange = () => { obj[f] = el.checked; touch(); render(); };
-        } else {
-          el.onchange = () => { obj[f] = el.type === 'number' ? Number(el.value) : el.value; touch(); render(); };
-        }
-      });
-    });
-  };
-
-  if (editable()) {
-    document.getElementById('addOther').onclick = () => {
-      state.data.otherAssets ||= [];
-      state.data.otherAssets.push({ name: '새 자산', value: 0, principal: 0, memo: '', updatedAt: today() });
-      touch(); render();
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.target.closest('a, button')) openAssetDetailModal(el.dataset.openAsset);
     };
-    document.getElementById('addHolding').onclick = () => {
-      inv.holdings.push({ name: '새 보유 항목', account: '', group: 'jeonbuk', value: 0, kind: 'fund' });
-      touch(); render();
-    };
-    document.getElementById('addFlow').onclick = () => {
-      inv.flows.push({ date: today(), amount: 0, group: 'jeonbuk', include: true, memo: '직접 입력', note: '' });
-      state.ui.flowsOpen = true;
-      touch(); render();
-    };
-  }
-  draw();
-  drawFlow();
-  mountDcaSimulator();
+  });
+
+  document.querySelectorAll('[data-dca-jump]').forEach((b) => {
+    b.onclick = () => openDcaModal(b.dataset.dcaJump);
+  });
+
+  const btnDca = document.getElementById('menuOpenDca');
+  if (btnDca) btnDca.onclick = () => openDcaModal('');
+  const btnChart = document.getElementById('menuOpenInvestChart');
+  if (btnChart) btnChart.onclick = () => openInvestChartModal();
+  const btnLedger = document.getElementById('menuOpenLedger');
+  if (btnLedger) btnLedger.onclick = () => openAssetLedgerModal();
+  const btnQuickLedger = document.getElementById('btnQuickOpenLedger');
+  if (btnQuickLedger) btnQuickLedger.onclick = () => openAssetLedgerModal();
+  const btnFlows = document.getElementById('menuOpenFlows');
+  if (btnFlows) btnFlows.onclick = () => openFlowsModal();
+
   mountLiveMarketControls();
 }
 
@@ -1110,12 +1367,17 @@ function openFundSearchModal(defaultHoldIdx = null) {
   if (initName) runSearch();
 }
 
-/* ---------- 펀드·투자 물타기(추가 매수) · 반등 시뮬레이터 (실시간 기준가 자동 연동) ---------- */
-function dcaSimulatorHtml() {
+/* ---------- 펀드·투자 물타기(추가 매수) · 반등 시뮬레이터 팝업 모달 ---------- */
+function openDcaModal(initialTargetId = '') {
   const { targets, cashAvailable } = M.dcaTargets();
-  if (!targets.length) return '';
+  if (!targets.length) {
+    toast('물타기 시뮬레이션이 가능한 투자 종목이 없습니다.');
+    return;
+  }
   const st = (state.ui.dca ||= { targetId: targets[0].id, amount: 10000000, targetRate: -20 });
-  if (!targets.some((t) => t.id === st.targetId)) st.targetId = targets[0].id;
+  if (initialTargetId && targets.some((t) => t.id === initialTargetId)) st.targetId = initialTargetId;
+  else if (!targets.some((t) => t.id === st.targetId)) st.targetId = targets[0].id;
+
   const quickAmts = [
     [5000000, '+500만'],
     [10000000, '+1,000만'],
@@ -1123,217 +1385,185 @@ function dcaSimulatorHtml() {
     [30000000, '+3,000만'],
     [50000000, '+5,000만'],
   ];
-  if (cashAvailable > 0) quickAmts.push([cashAvailable, `저축예금 전액 (${M.manwon(cashAvailable)}원)`]);
+  if (cashAvailable > 0) quickAmts.push([cashAvailable, `저축예금 전액 (${M.eokMan(cashAvailable)})`]);
 
-  return `
-  <details class="card fold" id="dcaSimCard" ${state.ui.dcaOpen ? 'open' : ''}>
-    <summary>
-      <h2>🧮 물타기 · 반등 시뮬레이터</h2>
-      <span class="muted">펀드 카드에서 '물타기'를 누르거나 여기를 눌러 추가 매수 수익률 계산</span>
-    </summary>
-    <div class="row-2" style="align-items:start">
-      <label class="field" style="margin-bottom:6px">시뮬레이션 대상 종목
-        <select id="dcaTarget">
-          ${targets.map((t) => {
-            const rt = (t.value - t.principal) / t.principal;
-            return `<option value="${esc(t.id)}" ${t.id === st.targetId ? 'selected' : ''}>${esc(t.name)} (현재 ${rt >= 0 ? '+' : ''}${M.pct(rt)})</option>`;
-          }).join('')}
-        </select>
-      </label>
-      <label class="field" style="margin-bottom:6px">추가 매수 가정 금액 (원)
-        <input id="dcaAmt" type="number" inputmode="numeric" step="1000000" min="0" value="${Number(st.amount) || 10000000}">
-      </label>
-    </div>
-    <div class="pick" id="dcaQuickAmts" style="margin-top:4px;margin-bottom:8px">
-      ${quickAmts.map(([v, lbl]) => `<button type="button" data-dca-amt="${v}" class="${Number(st.amount) === v ? 'is-active' : ''}">${esc(lbl)}</button>`).join('')}
-    </div>
-
-    <div id="dcaResult"></div>
-  </details>`;
-}
-
-function mountDcaSimulator() {
-  const card = document.getElementById('dcaSimCard');
-  if (!card) return;
-  card.ontoggle = () => { state.ui.dcaOpen = card.open; saveUI(); };
-
-  const { targets } = M.dcaTargets();
-  if (!targets.length) return;
-  const st = (state.ui.dca ||= { targetId: targets[0].id, amount: 10000000, targetRate: -20 });
-
-  const selEl = document.getElementById('dcaTarget');
-  const amtEl = document.getElementById('dcaAmt');
-  const resEl = document.getElementById('dcaResult');
-
-  const curTarget = () => targets.find((t) => t.id === selEl.value) || targets[0];
-  const fmtNav = (n, dec = 2) => Number(n || 0).toLocaleString('ko-KR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
-
-  const paintResult = () => {
-    const t = curTarget();
-    const addAmt = Math.max(0, Number(amtEl.value) || 0);
-    st.targetId = t.id;
-    st.amount = addAmt;
-
-    const sim = M.dcaSimulate({
-      principal: t.principal,
-      value: t.value,
-      addAmount: addAmt,
-      myAvgNav: t.myAvgNav,
-      curNav: t.curNav,
-      targetRatePct: st.targetRate || -20,
-    });
-
-    const r0Txt = `${sim.rate0 >= 0 ? '+' : ''}${M.pct(sim.rate0)}`;
-    const r1Txt = `${sim.rate1 >= 0 ? '+' : ''}${M.pct(sim.rate1)}`;
-    const rDiffPp = ((sim.rate1 - sim.rate0) * 100);
-    const beDiffPp = ((sim.breakEven1 - sim.breakEven0) * 100);
-    const navUnit = t.navUnit || '원';
-    const dec = sim.curBuyNav >= 10000 ? 0 : 2;
-    const tgtOpts = [-30, -25, -20, -15, -10];
-
-    const liveBanner = t.isLive
-      ? `<div class="live-quote-line" style="margin-bottom:10px">
-          <span>실시간/당일 기준가 <b>${fmtNav(sim.curBuyNav, dec)}${navUnit}</b> 자동 반영됨${t.navDate ? ` (${esc(t.navDate)})` : ''} · 자산 기록으로 역산한 내 평균 기준가 <b>${fmtNav(sim.baseMyNav, dec)}${navUnit}</b></span>
-          ${t.naverUrl ? `<a class="fund-link" href="${esc(t.naverUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--brand);font-weight:700">네이버 증권 ↗</a>` : ''}
-        </div>`
-      : `<div class="live-quote-line" style="margin-bottom:10px">
-          <span>저장된 평가금액 비율(내 평단가 1,000pt 환산 기준 현재 ${fmtNav(sim.curBuyNav, 2)}pt)로 자동 계산 중입니다.</span>
-        </div>`;
-
-    resEl.innerHTML = `
-      ${liveBanner}
-      <div class="dca-kpis">
-        <div class="dca-kpi">
-          <div class="k-label">추가 매수 직후 수익률</div>
-          <div class="k-val">
-            <span class="${sim.rate0 >= 0 ? 'pos' : 'neg'}">${r0Txt}</span>
-            <span class="dca-arrow">→</span>
-            <span class="${sim.rate1 >= 0 ? 'pos' : 'neg'}">${r1Txt}</span>
-            <span class="badge ${rDiffPp >= 0 ? 'badge-good' : 'badge-warn'}">${rDiffPp >= 0 ? '+' : ''}${rDiffPp.toFixed(1)}%p</span>
-          </div>
-          <div class="k-sub">매수 시점 평가손익 ${M.won(sim.profit1, { sign: true })} (분모 원금 확대 효과)</div>
-        </div>
-
-        <div class="dca-kpi">
-          <div class="k-label">${t.isLive ? '평균 매수 기준가 (평단가)' : '환산 평단가 (내 평단가 1,000 기준)'}</div>
-          <div class="k-val">
-            <span>${fmtNav(sim.baseMyNav, dec)}${navUnit}</span>
-            <span class="dca-arrow">→</span>
-            <span class="pos">${fmtNav(sim.newAvgNav, dec)}${navUnit}</span>
-          </div>
-          <div class="k-sub">매수 기준가 ${fmtNav(sim.curBuyNav, dec)}${navUnit} · 평단가 ${sim.avgNavDropRate <= 0 ? '' : '+'}${M.pct(sim.avgNavDropRate)} 변동</div>
-        </div>
-
-        <div class="dca-kpi">
-          <div class="k-label">본전(0%) 회복에 필요한 향후 반등률</div>
-          <div class="k-val">
-            ${sim.profit0 < 0 ? `
-              <span>+${M.pct(sim.breakEven0)}</span>
-              <span class="dca-arrow">→</span>
-              <span class="pos">+${M.pct(sim.breakEven1)}</span>
-              <span class="badge badge-good">${beDiffPp.toFixed(1)}%p 단축</span>
-            ` : '<span class="pos">현재 수익 구간 (본전 이상)</span>'}
-          </div>
-          <div class="k-sub">${sim.profit0 < 0 ? `기준가 ${fmtNav(sim.newAvgNav, dec)}${navUnit} 도달 시 원금 회복` : '추가 반등 없이도 수익 상태입니다'}</div>
-        </div>
-
-        <div class="dca-kpi">
-          <div class="k-label">물타기 후 총 원금 · 평가금액</div>
-          <div class="k-val"><span>${M.won(sim.V1)}</span></div>
-          <div class="k-sub">원금 ${M.manwon(sim.P0)}원 + 추매 ${M.manwon(sim.A)}원 = <b>총 원금 ${M.manwon(sim.P1)}원</b></div>
-        </div>
+  openBankModal({
+    title: '🧮 물타기 · 반등 시뮬레이터',
+    subtitle: '실시간 기준가와 내 추정 평균 기준가를 바탕으로 추가 매수 시 수익률·본전 반등률을 계산합니다',
+    size: 'xwide',
+    bodyHtml: `
+      <div class="row-2" style="align-items:start">
+        <label class="field" style="margin-bottom:6px">시뮬레이션 대상 종목
+          <select id="dcaTarget">
+            ${targets.map((t) => {
+              const rt = (t.value - t.principal) / t.principal;
+              return `<option value="${esc(t.id)}" ${t.id === st.targetId ? 'selected' : ''}>${esc(t.name)} (현재 ${rt >= 0 ? '+' : ''}${M.pct(rt)})</option>`;
+            }).join('')}
+          </select>
+        </label>
+        <label class="field" style="margin-bottom:6px">추가 매수 가정 금액 (원)
+          <input id="dcaAmt" type="number" inputmode="numeric" step="1000000" min="0" value="${Number(st.amount) || 10000000}">
+        </label>
       </div>
+      <div class="pick" id="dcaQuickAmts" style="margin-top:4px;margin-bottom:8px">
+        ${quickAmts.map(([v, lbl]) => `<button type="button" data-dca-amt="${v}" class="${Number(st.amount) === v ? 'is-active' : ''}">${esc(lbl)}</button>`).join('')}
+      </div>
+      <div id="dcaResult"></div>
+    `,
+    onMount: ({ q, qa }) => {
+      const selEl = q('#dcaTarget');
+      const amtEl = q('#dcaAmt');
+      const resEl = q('#dcaResult');
+      const curTarget = () => targets.find((t) => t.id === selEl.value) || targets[0];
+      const fmtNav = (n, dec = 2) => Number(n || 0).toLocaleString('ko-KR', { minimumFractionDigits: dec, maximumFractionDigits: dec });
 
-      ${sim.profit0 < 0 ? `
-      <div class="dca-target-bar">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <b>목표 수익률 역산</b>
-          <div class="segmented" style="background:var(--surface-1)">
-            ${tgtOpts.map((v) => `<button type="button" data-dca-tgt="${v}" class="${Number(st.targetRate || -20) === v ? 'is-active' : ''}" style="padding:3px 9px;font-size:12px">${v}%</button>`).join('')}
+      const paintResult = () => {
+        const t = curTarget();
+        const addAmt = Math.max(0, Number(amtEl.value) || 0);
+        st.targetId = t.id;
+        st.amount = addAmt;
+
+        const sim = M.dcaSimulate({
+          principal: t.principal,
+          value: t.value,
+          addAmount: addAmt,
+          myAvgNav: t.myAvgNav,
+          curNav: t.curNav,
+          targetRatePct: st.targetRate || -20,
+        });
+
+        const r0Txt = `${sim.rate0 >= 0 ? '+' : ''}${M.pct(sim.rate0)}`;
+        const r1Txt = `${sim.rate1 >= 0 ? '+' : ''}${M.pct(sim.rate1)}`;
+        const rDiffPp = ((sim.rate1 - sim.rate0) * 100);
+        const beDiffPp = ((sim.breakEven1 - sim.breakEven0) * 100);
+        const navUnit = t.navUnit || '원';
+        const dec = sim.curBuyNav >= 10000 ? 0 : 2;
+        const tgtOpts = [-30, -25, -20, -15, -10];
+
+        const liveBanner = t.isLive
+          ? `<div class="live-quote-line" style="margin-bottom:10px">
+              <span>실시간 기준가 <b>${fmtNav(sim.curBuyNav, dec)}${navUnit}</b> 자동 반영${t.navDate ? ` (${esc(t.navDate)})` : ''} · 역산 내 평균 기준가 <b>${fmtNav(sim.baseMyNav, dec)}${navUnit}</b></span>
+              ${t.naverUrl ? `<a class="fund-link" href="${esc(t.naverUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--brand);font-weight:700">네이버 증권 ↗</a>` : ''}
+            </div>`
+          : `<div class="live-quote-line" style="margin-bottom:10px">
+              <span>저장된 평가금액 비율(내 평단가 1,000pt 환산 기준 현재 ${fmtNav(sim.curBuyNav, 2)}pt)로 자동 계산 중입니다.</span>
+            </div>`;
+
+        resEl.innerHTML = `
+          ${liveBanner}
+          <div class="dca-kpis">
+            <div class="dca-kpi">
+              <div class="k-label">추가 매수 직후 수익률</div>
+              <div class="k-val">
+                <span class="${sim.rate0 >= 0 ? 'pos' : 'neg'}">${r0Txt}</span>
+                <span class="dca-arrow">→</span>
+                <span class="${sim.rate1 >= 0 ? 'pos' : 'neg'}">${r1Txt}</span>
+                <span class="badge ${rDiffPp >= 0 ? 'badge-good' : 'badge-warn'}">${rDiffPp >= 0 ? '+' : ''}${rDiffPp.toFixed(1)}%p</span>
+              </div>
+              <div class="k-sub">매수 시점 평가손익 ${M.eokMan(sim.profit1, { sign: true })} (${M.won(sim.profit1, { sign: true })})</div>
+            </div>
+
+            <div class="dca-kpi">
+              <div class="k-label">${t.isLive ? '평균 매수 기준가 (평단가)' : '환산 평단가 (1,000pt 기준)'}</div>
+              <div class="k-val">
+                <span>${fmtNav(sim.baseMyNav, dec)}${navUnit}</span>
+                <span class="dca-arrow">→</span>
+                <span class="pos">${fmtNav(sim.newAvgNav, dec)}${navUnit}</span>
+              </div>
+              <div class="k-sub">매수 기준가 ${fmtNav(sim.curBuyNav, dec)}${navUnit} · 평단가 ${sim.avgNavDropRate <= 0 ? '' : '+'}${M.pct(sim.avgNavDropRate)} 변동</div>
+            </div>
+
+            <div class="dca-kpi">
+              <div class="k-label">본전(0%) 회복에 필요한 반등률</div>
+              <div class="k-val">
+                ${sim.profit0 < 0 ? `
+                  <span>+${M.pct(sim.breakEven0)}</span>
+                  <span class="dca-arrow">→</span>
+                  <span class="pos">+${M.pct(sim.breakEven1)}</span>
+                  <span class="badge badge-good">${beDiffPp.toFixed(1)}%p 단축</span>
+                ` : '<span class="pos">현재 수익 구간</span>'}
+              </div>
+              <div class="k-sub">${sim.profit0 < 0 ? `기준가 ${fmtNav(sim.newAvgNav, dec)}${navUnit} 도달 시 원금 회복` : '추가 반등 없이도 수익 상태입니다'}</div>
+            </div>
+
+            <div class="dca-kpi">
+              <div class="k-label">물타기 후 총 평가 · 원금</div>
+              <div class="k-val"><span>${M.eokMan(sim.V1)}</span></div>
+              <div class="k-sub">원금 ${M.eokMan(sim.P0)} + 추매 ${M.eokMan(sim.A)} = <b>총 원금 ${M.eokMan(sim.P1)}</b></div>
+            </div>
           </div>
-        </div>
-        <div>
-          ${sim.requiredForTarget === 0
-            ? `<span class="pos"><b>이미 목표 수익률(${st.targetRate || -20}%)보다 양호합니다</b> (현재 ${r0Txt})</span>`
-            : `수익률을 <b>${st.targetRate || -20}%</b>까지 올리려면 현 기준가 기준 <b>${M.won(sim.requiredForTarget)}</b> 추가 매수 필요`}
-        </div>
-      </div>` : ''}
 
-      <h3 style="margin:6px 0 8px">현 기준가 대비 향후 등락 시나리오 비교 (그냥 보유 vs +${M.manwon(sim.A)}원 물타기)</h3>
-      <div class="table-wrap"><table>
-        <thead>
-          <tr>
-            <th>현 기준가 대비 등락</th>
-            <th class="num">예상 기준가</th>
-            <th class="num">그냥 보유 시 손익 (수익률)</th>
-            <th class="num">물타기 후 손익 (수익률)</th>
-            <th class="num">물타기 추가 손익 효과</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${sim.scenarios.map((sc) => {
-            const mvTxt = `${sc.move > 0 ? '+' : ''}${Math.round(sc.move * 100)}% ${sc.move < 0 ? '추가 하락' : '반등'}`;
-            return `<tr>
-              <td><b>${mvTxt}</b></td>
-              <td class="num muted">${fmtNav(sc.navFuture, dec)}${navUnit}</td>
-              <td class="num ${sc.holdProfit >= 0 ? 'pos' : 'neg'}">${M.won(sc.holdProfit, { sign: true })} (${sc.holdRate >= 0 ? '+' : ''}${M.pct(sc.holdRate)})</td>
-              <td class="num ${sc.dcaProfit >= 0 ? 'pos' : 'neg'}"><b>${M.won(sc.dcaProfit, { sign: true })} (${sc.dcaRate >= 0 ? '+' : ''}${M.pct(sc.dcaRate)})</b></td>
-              <td class="num ${sc.extraGain >= 0 ? 'pos' : 'neg'}"><b>${M.won(sc.extraGain, { sign: true })}</b></td>
-            </tr>`;
-          }).join('')}
-        </tbody>
-      </table></div>
-      <p class="muted" style="margin-top:8px">선취·환매 수수료 및 세금 제외 단순 계산입니다. 반등 시에는 추가 투입금에 붙는 수익만큼 원금 회복이 빨라지지만, 추가 하락(-10%) 시에는 투입 원금이 커진 만큼 절대 손실액도 함께 늘어나므로 분할 매수 한도를 함께 고려하세요.</p>`;
+          ${sim.profit0 < 0 ? `
+          <div class="dca-target-bar">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <b>목표 수익률 역산</b>
+              <div class="segmented" style="background:var(--surface-1)">
+                ${tgtOpts.map((v) => `<button type="button" data-dca-tgt="${v}" class="${Number(st.targetRate || -20) === v ? 'is-active' : ''}" style="padding:3px 9px;font-size:12px">${v}%</button>`).join('')}
+              </div>
+            </div>
+            <div>
+              ${sim.requiredForTarget === 0
+                ? `<span class="pos"><b>이미 목표 수익률(${st.targetRate || -20}%)보다 양호합니다</b> (현재 ${r0Txt})</span>`
+                : `수익률을 <b>${st.targetRate || -20}%</b>까지 올리려면 현 기준가 기준 <b>${M.eokMan(sim.requiredForTarget)}</b> (${M.won(sim.requiredForTarget)}) 추가 매수 필요`}
+            </div>
+          </div>` : ''}
 
-    resEl.querySelectorAll('[data-dca-tgt]').forEach((b) => {
-      b.onclick = () => {
-        st.targetRate = Number(b.dataset.dcaTgt) || -20;
+          <h3 style="margin:6px 0 8px">향후 등락 시나리오 비교 (그냥 보유 vs +${M.eokMan(sim.A)} 물타기)</h3>
+          <div class="table-wrap"><table>
+            <thead>
+              <tr>
+                <th>현 기준가 대비 등락</th>
+                <th class="num">예상 기준가</th>
+                <th class="num">그냥 보유 시 손익</th>
+                <th class="num">물타기 후 손익</th>
+                <th class="num">추가 매수 손익 효과</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${sim.scenarios.map((sc) => {
+                const mvTxt = `${sc.move > 0 ? '+' : ''}${Math.round(sc.move * 100)}% ${sc.move < 0 ? '추가 하락' : '반등'}`;
+                return `<tr>
+                  <td><b>${mvTxt}</b></td>
+                  <td class="num muted">${fmtNav(sc.navFuture, dec)}${navUnit}</td>
+                  <td class="num ${sc.holdProfit >= 0 ? 'pos' : 'neg'}">${M.eokMan(sc.holdProfit, { sign: true })} (${sc.holdRate >= 0 ? '+' : ''}${M.pct(sc.holdRate)})</td>
+                  <td class="num ${sc.dcaProfit >= 0 ? 'pos' : 'neg'}"><b>${M.eokMan(sc.dcaProfit, { sign: true })} (${sc.dcaRate >= 0 ? '+' : ''}${M.pct(sc.dcaRate)})</b></td>
+                  <td class="num ${sc.extraGain >= 0 ? 'pos' : 'neg'}"><b>${M.eokMan(sc.extraGain, { sign: true })}</b></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table></div>
+          <p class="muted" style="margin-top:8px">선취·환매 수수료 및 세금 제외 단순 계산입니다. 추가 하락(-10%) 시 투입 원금 확대만큼 절대 손실액도 커지므로 분할 매수 한도를 함께 고려하세요.</p>`;
+
+        resEl.querySelectorAll('[data-dca-tgt]').forEach((b) => {
+          b.onclick = () => {
+            st.targetRate = Number(b.dataset.dcaTgt) || -20;
+            saveUI();
+            paintResult();
+          };
+        });
+      };
+
+      selEl.onchange = () => { st.targetId = selEl.value; saveUI(); paintResult(); };
+      amtEl.oninput = () => {
+        const v = Number(amtEl.value) || 0;
+        qa('#dcaQuickAmts button').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.dcaAmt) === v));
         saveUI();
         paintResult();
       };
-    });
-  };
-
-  selEl.onchange = () => {
-    st.targetId = selEl.value;
-    saveUI();
-    paintResult();
-  };
-  amtEl.oninput = () => {
-    const v = Number(amtEl.value) || 0;
-    document.querySelectorAll('#dcaQuickAmts button').forEach((b) => {
-      b.classList.toggle('is-active', Number(b.dataset.dcaAmt) === v);
-    });
-    saveUI();
-    paintResult();
-  };
-  document.querySelectorAll('#dcaQuickAmts button').forEach((b) => {
-    b.onclick = () => {
-      amtEl.value = b.dataset.dcaAmt;
-      document.querySelectorAll('#dcaQuickAmts button').forEach((x) => x.classList.toggle('is-active', x === b));
-      saveUI();
+      qa('#dcaQuickAmts button').forEach((b) => {
+        b.onclick = () => {
+          amtEl.value = b.dataset.dcaAmt;
+          qa('#dcaQuickAmts button').forEach((x) => x.classList.toggle('is-active', x === b));
+          saveUI();
+          paintResult();
+        };
+      });
       paintResult();
-    };
+    },
   });
-  document.querySelectorAll('[data-dca-jump]').forEach((b) => {
-    b.onclick = () => {
-      const tid = b.dataset.dcaJump;
-      if ([...selEl.options].some((o) => o.value === tid)) {
-        selEl.value = tid;
-        st.targetId = tid;
-        card.open = true;
-        st.dcaOpen = true;
-        saveUI();
-        paintResult();
-        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
-    };
-  });
-
-  paintResult();
 }
 
-/* ================= 2탭: 소비·카드 (월별·카드 추세 <-> 내역 아카이브) ================= */
+/* ================= 2탭: 소비·카드 (금융앱형 요약 · 카드 기간별 실적 조회 팝업 · 내역 아카이브) ================= */
 export function spendView() {
   const sub = state.ui.spendSub === 'archive' ? 'archive' : 'trend';
   state.ui.spendSub = sub;
@@ -1351,16 +1581,19 @@ export function spendView() {
 
   const subBar = `<div class="subnav-bar">
     <div class="subnav" role="tablist">
-      <button type="button" data-spend-sub="trend" class="${sub === 'trend' ? 'is-active' : ''}">📊 월별·카드 추세</button>
+      <button type="button" data-spend-sub="trend" class="${sub === 'trend' ? 'is-active' : ''}">📊 소비 · 카드 요약</button>
       <button type="button" data-spend-sub="archive" class="${sub === 'archive' ? 'is-active' : ''}">🗂️ 내역 아카이브</button>
     </div>
-    ${sub === 'trend' ? `
-      <div class="month-bar">
-        <button type="button" id="spPrevMo" ${curIdx <= 0 ? 'disabled' : ''} aria-label="이전 달">‹</button>
-        <select id="monthPick" aria-label="기준 월">${mos.map((m) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${m}</option>`).join('')}</select>
-        <button type="button" id="spNextMo" ${curIdx >= mos.length - 1 ? 'disabled' : ''} aria-label="다음 달">›</button>
-      </div>
-    ` : (editable() ? '<button type="button" class="btn" id="btnAddManualTx">+ 내역 수기 보정</button>' : '')}
+    <div class="btn-row">
+      <button type="button" class="btn btn-primary" id="btnOpenCardPerf" style="font-size:12.5px;padding:6px 12px">🎯 기간별 카드 실적</button>
+      ${sub === 'trend' ? `
+        <div class="month-bar">
+          <button type="button" id="spPrevMo" ${curIdx <= 0 ? 'disabled' : ''} aria-label="이전 달">‹</button>
+          <select id="monthPick" aria-label="기준 월">${mos.map((m) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${m}</option>`).join('')}</select>
+          <button type="button" id="spNextMo" ${curIdx >= mos.length - 1 ? 'disabled' : ''} aria-label="다음 달">›</button>
+        </div>
+      ` : `<button type="button" class="btn" id="btnAddManualTx" style="font-size:12.5px;padding:6px 11px">+ 수기 추가</button>`}
+    </div>
   </div>`;
 
   return subBar + (sub === 'trend' ? spendTrendHtml(cur, mos) : transactionsHtml());
@@ -1377,170 +1610,673 @@ function spendTrendHtml(cur, mos) {
   const avgSpend = avg('고정비') + avg('변동비');
   const diff = avgSpend ? spend - avgSpend : 0;
   const once = M.categoryTotalsFor(cur).filter((r) => r.major === '일회성');
-  const prevMo = mos[mos.indexOf(cur) - 1];
-  const rep = M.report(cur);
+  const onceSum = once.reduce((s, x) => s + x.amount, 0);
   const incOnce = !!state.ui.cardTrendOnce;
   const cardTrends = M.cardMonthlyTrends({ anchorMonth: cur, count: 6, includeOnce: incOnce });
+  const catRows = M.categoryTotalsFor(cur).filter((r) => r.major !== '일회성');
+  const topCats = catRows.slice(0, 6);
+  const maxCatAmt = Math.max(1, topCats[0]?.amount || 0);
 
-  const topUp = rep.changes.find((c) => c.diff > 0);
-  const topCard = [...cardTrends.cards].sort((a, b) => b.lastAmt - a.lastAmt)[0];
+  // 선택 월(cur)에 실제 사용액이 있거나 최근 주력인 카드 리스트
+  const sortedCards = [...cardTrends.cards].sort((a, b) => (b.lastAmt - a.lastAmt) || (b.recentSum - a.recentSum));
 
-  const insights = [];
-  if (avgSpend) {
-    insights.push(`<span class="insight-pill">직전 평균(${avgBase.map(monthLabel).join('·')}) 대비 <b class="${diff > 0 ? 'neg' : 'pos'}">${diff > 0 ? '+' : ''}${M.manwon(diff)}원</b></span>`);
-  }
-  if (rep.fixedRatio != null) {
-    insights.push(`<span class="insight-pill">수입 대비 고정비 <b>${M.pct(rep.fixedRatio)}</b></span>`);
-  }
-  if (topUp) {
-    insights.push(`<span class="insight-pill">증가 1위 <b class="neg">▲ ${esc(topUp.name)} +${M.manwon(topUp.diff)}원</b></span>`);
-  }
-  if (topCard && topCard.lastAmt > 0) {
-    insights.push(`<span class="insight-pill">${monthLabel(cur)} 주력 카드 <b>${esc(topCard.shortName)} (${M.manwon(topCard.lastAmt)}원)</b></span>`);
-  }
+  const cardRowsHtml = sortedCards.map((c) => {
+    const goals = state.ui.cardGoals || {};
+    const isAnnual = /본보이|메리어트|프레스티지/i.test(c.name || '');
+    const goal = Number(goals[c.id]) || (isAnnual ? 12000000 : (/현대|아멕스|Platinum/i.test(c.name) ? 500000 : (/EV|신한/i.test(c.name) ? 300000 : 0)));
+    const refAmt = isAnnual ? c.yearTotal : c.lastAmt;
+    const pct = goal > 0 ? Math.min(100, Math.round((refAmt / goal) * 100)) : 0;
+    const brandChar = /본보이|삼성/.test(c.name) ? 'S' : /현대|아멕스/i.test(c.name) ? 'H' : /신한|EV/i.test(c.name) ? 'E' : '💳';
+    return `<button type="button" class="bank-row" data-open-cardperf="${esc(c.id)}">
+      <div class="bank-row-left">
+        <div class="bank-ico ${c.lastAmt > 0 ? '' : 'muted'}">${brandChar}</div>
+        <div class="bank-title-wrap">
+          <div class="bank-title">
+            <span>${esc(c.shortName)}</span>
+            <span class="chip">${esc(M.userName(c.owner))}</span>
+            ${goal > 0 ? `<span class="badge ${refAmt >= goal ? 'badge-good' : 'badge-muted'}">${isAnnual ? '연간' : '월'} 목표 ${M.eokMan(goal)} 중 ${pct}%</span>` : ''}
+          </div>
+          <div class="bank-desc">최근 ${cardTrends.yearMonthCount}개월 누적 ${M.eokMan(c.yearTotal)} · 월평균 ${M.eokMan(c.avg)} · 눌러서 기간별 실적 조회</div>
+        </div>
+      </div>
+      <div class="bank-row-right">
+        <div>
+          <div class="bank-amt">${c.lastAmt ? M.eokMan(c.lastAmt) : '0원'}</div>
+          <div class="bank-amt-sub">${monthLabel(cur)} 이용액</div>
+        </div>
+        <span class="bank-chev">›</span>
+      </div>
+    </button>`;
+  }).join('');
 
-  const upDownTbl = (list, positive) => (list.length ? `<div class="table-wrap"><table><tbody>
-    ${list.map((c) => `<tr class="tap-row" data-drill-cat="${esc(c.id)}"><td>${esc(c.name)} ›</td>
-      <td class="num ${positive ? 'neg' : 'pos'}">${c.diff > 0 ? '+' : ''}${M.manwon(c.diff)}원</td>
-      <td class="num muted">${M.manwon(c.now)} / 평균 ${M.manwon(c.avg)}</td></tr>`).join('')}
-    </tbody></table></div>` : '<p class="muted">평균 대비 큰 변동 항목이 없습니다.</p>');
+  const topCatRowsHtml = topCats.length ? topCats.map((c, idx) => {
+    const sharePct = spend > 0 ? Math.round((c.amount / spend) * 100) : 0;
+    const barW = Math.max(4, Math.round((c.amount / maxCatAmt) * 100));
+    return `<button type="button" class="bank-row" data-drill-cat="${esc(c.id)}" style="padding:10px 8px">
+      <div class="bank-row-left">
+        <div class="bank-ico ${c.major === '고정비' ? 'muted' : ''}" style="width:32px;height:32px;font-size:13px">${idx + 1}</div>
+        <div class="bank-title-wrap">
+          <div class="bank-title" style="font-size:14px">
+            <span>${esc(c.name)}</span>
+            <span class="muted" style="font-size:11.5px;font-weight:600">${c.major} · ${sharePct}%</span>
+          </div>
+          <div class="mini-bar" style="margin-top:5px"><i style="width:${barW}%;background:${c.major === '고정비' ? 'var(--series-1)' : 'var(--series-2)'}"></i></div>
+        </div>
+      </div>
+      <div class="bank-row-right">
+        <div>
+          <div class="bank-amt" style="font-size:15.5px" title="${esc(M.won(c.amount))}">${M.eokMan(c.amount)}</div>
+          <div class="bank-amt-sub">${M.won(c.amount)}</div>
+        </div>
+        <span class="bank-chev">›</span>
+      </div>
+    </button>`;
+  }).join('') : '<p class="muted">이번 달 소비 내역이 없습니다.</p>';
 
   return `
-  ${insights.length ? `<div class="insight-strip">${insights.join('')}</div>` : ''}
-
   <div class="grid" style="margin-bottom:14px">
-    <div class="tile"><div class="label">${monthLabel(cur)} 소비 (일회성 제외)</div>
-      <div class="value">${M.won(spend)}</div>
-      <div class="sub ${diff > 0 ? 'neg' : 'pos'}">${avgSpend ? `평균 대비 ${diff > 0 ? '+' : ''}${M.manwon(diff)}원` : '비교할 평균 없음'}</div></div>
-    <div class="tile tap" data-drill-tile="고정비" role="button" tabindex="0"><div class="label">고정비</div><div class="value">${M.won(row.고정비)}</div>
-      <div class="sub">대출이자·보험·통신·구독</div></div>
-    <div class="tile tap" data-drill-tile="변동비" role="button" tabindex="0"><div class="label">변동비</div><div class="value">${M.won(row.변동비)}</div>
-      <div class="sub">식비·쇼핑·차량·생활</div></div>
-    <div class="tile tap" data-drill-tile="income" role="button" tabindex="0"><div class="label">정기 수입</div><div class="value">${M.won(row.incomeMain)}</div>
-      <div class="sub ${row.incomeMain - spend >= 0 ? 'pos' : 'neg'}">잉여 ${M.won(row.incomeMain - spend, { sign: true })}</div>
-      ${row.income - row.incomeMain ? `<div class="sub">일회성 유입 ${M.manwon(row.income - row.incomeMain)}원 별도</div>` : ''}</div>
+    <div class="tile tap" data-drill-tile="all_spend" role="button" tabindex="0">
+      <div class="label">${monthLabel(cur)} 일상 소비</div>
+      <div class="value" title="${esc(M.won(spend))}">${M.eokMan(spend)}</div>
+      <div class="sub ${diff > 0 ? 'neg' : 'pos'}">${avgSpend ? `직전 평균 대비 ${diff > 0 ? '+' : ''}${M.eokMan(diff)}` : M.won(spend)}</div>
+    </div>
+    <div class="tile tap" data-drill-tile="고정비" role="button" tabindex="0">
+      <div class="label">고정비 ›</div>
+      <div class="value" title="${esc(M.won(row.고정비))}">${M.eokMan(row.고정비)}</div>
+      <div class="sub">대출이자·보험·통신·구독</div>
+    </div>
+    <div class="tile tap" data-drill-tile="변동비" role="button" tabindex="0">
+      <div class="label">변동비 ›</div>
+      <div class="value" title="${esc(M.won(row.변동비))}">${M.eokMan(row.변동비)}</div>
+      <div class="sub">식비·쇼핑·차량·육아</div>
+    </div>
+    <div class="tile tap" data-drill-tile="income" role="button" tabindex="0">
+      <div class="label">정기 수입 ›</div>
+      <div class="value" title="${esc(M.won(row.incomeMain))}">${M.eokMan(row.incomeMain)}</div>
+      <div class="sub ${row.incomeMain - spend >= 0 ? 'pos' : 'neg'}">잉여 ${M.eokMan(row.incomeMain - spend, { sign: true })}${row.income - row.incomeMain ? ` · 일회성 +${M.eokMan(row.income - row.incomeMain)}` : ''}</div>
+    </div>
   </div>
 
-  <div class="card">
-    <div class="card-head">
-      <h2>월별 소비와 정기 수입 추세</h2>
-      <span class="muted">막대나 점을 누르면 해당 월 아카이브로 이동합니다</span>
-    </div>
-    <div class="chart-box"><canvas id="chartMonthly"></canvas></div>
-  </div>
-
-  ${cardTrends.cards.length ? `
-  <div class="card">
-    <div class="card-head">
-      <div>
-        <h2>카드별 월간 사용량 추세</h2>
-        <div class="muted">회사 경비(집계 제외)를 뺀 가계 카드 사용액${!incOnce && cardTrends.onceExcludedSum ? ` · 차량구매 등 일회성 ${M.manwon(cardTrends.onceExcludedSum)}원 별도` : ''} · 셀을 누르면 상세 내역을 봅니다</div>
-      </div>
-      <div class="segmented" id="cardOnceToggle">
-        <button type="button" data-card-once="0" class="${!incOnce ? 'is-active' : ''}">일상 소비</button>
-        <button type="button" data-card-once="1" class="${incOnce ? 'is-active' : ''}">일회성 포함 (실적)</button>
-      </div>
-    </div>
-    <div class="chart-box compact" style="margin-bottom:14px"><canvas id="chartCardTrend"></canvas></div>
-    <div class="table-wrap"><table class="sticky-first">
-      <thead>
-        <tr>
-          <th>카드명</th>
-          ${cardTrends.months.map((m) => `<th class="num">${monthLabel(m)}</th>`).join('')}
-          <th class="num">월평균</th>
-          <th class="num">최근 ${cardTrends.yearMonthCount}개월 누적</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${cardTrends.cards.map((c) => `<tr>
-          <td class="tap-cell" data-drill-card="${esc(c.id)}" data-drill-mo="">
-            <b>${esc(c.shortName)}</b>
-            <div class="muted">${esc(M.userName(c.owner))}</div>
-          </td>
-          ${c.monthly.map((v, mi) => `<td class="num tap-cell" data-drill-card="${esc(c.id)}" data-drill-mo="${esc(cardTrends.months[mi])}">
-            ${v ? M.manwon(v) : '<span class="muted">-</span>'}
-          </td>`).join('')}
-          <td class="num"><b>${M.manwon(c.avg)}</b></td>
-          <td class="num"><b>${M.won(c.yearTotal)}</b></td>
-        </tr>`).join('')}
-        <tr>
-          <td><b>카드 합계</b></td>
-          ${cardTrends.monthTotals.map((v) => `<td class="num"><b>${v ? M.manwon(v) : '-'}</b></td>`).join('')}
-          <td class="num muted">-</td>
-          <td class="num"><b>${M.won(cardTrends.cards.reduce((s, c) => s + c.yearTotal, 0))}</b></td>
-        </tr>
-      </tbody>
-    </table></div>
+  ${onceSum > 0 ? `<div class="sold-strip" style="margin-bottom:12px">
+    <div><span class="badge badge-warn" style="margin-right:6px">일회성 분리</span><b>${monthLabel(cur)} 일회성 큰 지출 ${M.eokMan(onceSum)}</b> <span class="muted">(${M.won(onceSum)} · 월 평균 왜곡 방지를 위해 별도 분리됨)</span></div>
+    <button type="button" class="chip tap-chip" data-drill-major="일회성">내역 보기 ›</button>
   </div>` : ''}
 
+  ${sortedCards.length ? `
   <div class="card">
-    <div class="card-head"><h2>${monthLabel(cur)} 카테고리별 소비</h2>
-      <span class="muted">막대를 누르면 내역 아카이브로 이동${prevMo ? ` · 괄호는 ${monthLabel(prevMo)} 대비` : ''}</span></div>
-    <div class="chart-box tall"><canvas id="chartCategory"></canvas></div>
-    <div class="legend">
-      <span><i style="background:var(--series-1)"></i>고정비</span>
-      <span><i style="background:var(--series-2)"></i>변동비</span>
+    <div class="card-head">
+      <div>
+        <h2>내 카드 이용액 · 실적 조회</h2>
+        <div class="muted">카드를 누르면 원하는 기간(발급일~오늘, 전월 등)의 결제 총액과 연회비·세금 제외 실적을 계산합니다</div>
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn" id="btnOpenCard6Mo" style="font-size:12.5px;padding:6px 11px">📊 6개월 카드 추세 표·그래프</button>
+      </div>
+    </div>
+    <div class="bank-list">${cardRowsHtml}</div>
+  </div>` : ''}
+
+  <div class="row-2" style="align-items:stretch;margin-bottom:14px">
+    <div class="card" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between">
+      <div>
+        <div class="card-head">
+          <h2>월별 소비 · 수입 추세</h2>
+          <span class="muted">막대 클릭 시 내역 이동</span>
+        </div>
+        <div class="chart-box" style="height:260px"><canvas id="chartMonthly"></canvas></div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <h2>${monthLabel(cur)} 주요 지출 TOP 6</h2>
+        <button type="button" class="btn btn-quiet" id="btnOpenAllCatChart" style="font-size:12px;padding:5px 10px">전체 차트 (${catRows.length}) ›</button>
+      </div>
+      <div class="bank-list">${topCatRowsHtml}</div>
     </div>
   </div>
 
-  ${once.length ? `<div class="card"><div class="card-head"><h2>${monthLabel(cur)} 일회성 큰 지출</h2>
-    <span class="muted">월 평균 비교에서 별도 분리됨</span></div>
-    <table><tbody>${once.map((r) => `<tr class="tap-row" data-drill-cat="${esc(r.id)}"><td><b>${esc(r.name)}</b> ›</td><td class="num">${M.won(r.amount)}</td></tr>`).join('')}</tbody></table></div>` : ''}
-
-  <details class="card fold" id="repDetailFold" ${state.ui.repOpen ? 'open' : ''}>
-    <summary>
-      <h2>${monthLabel(cur)} 상세 분석 · 반복 결제 점검 · 요약문 복사</h2>
-      <span class="muted">구독 점검 및 월별 텍스트 리포트</span>
-    </summary>
-    <div class="row-2" style="margin-bottom:14px">
-      <div>
-        <h3>평균 대비 늘어난 항목</h3>
-        ${upDownTbl(rep.changes.filter((c) => c.diff > 0).slice(0, 5), true)}
+  <div class="menu-grid">
+    <button type="button" class="menu-tile" id="menuCardPerf">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🎯</div>
+        <div>
+          <div class="menu-tile-title">기간별 카드 실적 계산기</div>
+          <div class="menu-tile-sub">임의 날짜 구간 · 연회비/세금 제외 토글</div>
+        </div>
       </div>
-      <div>
-        <h3>평균 대비 줄어든 항목</h3>
-        ${upDownTbl(rep.changes.filter((c) => c.diff < 0).slice(-5).reverse(), false)}
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuCard6Mo">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">💳</div>
+        <div>
+          <div class="menu-tile-title">카드별 6개월 사용량 비교</div>
+          <div class="menu-tile-sub">월별 추세 그래프 및 전체 카드 비교표</div>
+        </div>
       </div>
-    </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuMonthReport">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📄</div>
+        <div>
+          <div class="menu-tile-title">${monthLabel(cur)} 증감 · 정기구독 점검</div>
+          <div class="menu-tile-sub">전월 대비 증감, 반복 구독, 요약문 복사</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+  </div>`;
+}
 
-    ${rep.big.length ? `<h3>${monthLabel(cur)} 상위 5대 지출 (일회성 제외)</h3>
-      <div class="table-wrap" style="margin-bottom:14px"><table>
-        <thead><tr><th>날짜</th><th>가맹점</th><th>카테고리</th><th class="num">금액</th></tr></thead>
-        <tbody>${rep.big.map((b) => `<tr><td>${b.date.slice(5)}</td><td>${esc(b.merchant)}</td>
-          <td>${esc(b.category)}</td><td class="num">${M.won(b.amount)}</td></tr>`).join('')}</tbody>
-      </table></div>` : ''}
+/** 특정 카드 · 임의 기간 결제 총액 및 실적 인정 추정액 조회 팝업 모달 */
+function openCardPerfModal(initialTargetId = '') {
+  const targets = M.cardPerfTargets();
+  if (!targets.length) {
+    toast('등록된 개인 카드 내역이 아직 없습니다.');
+    return;
+  }
+  const td = today();
+  const curYm = td.slice(0, 7);
+  const [cy, cm] = curYm.split('-').map(Number);
+  const prevYm = cm === 1 ? `${cy - 1}-12` : `${cy}-${String(cm - 1).padStart(2, '0')}`;
+  const lastDayOf = (ym) => {
+    const [y, m] = ym.split('-').map(Number);
+    return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+  };
+  const shiftMonthsIso = (iso, deltaMo) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(y, m - 1 + deltaMo, d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
 
-    ${rep.recurring.length ? `<h3>매달 반복되는 고정·구독 결제 (3개월 이상 감지 · 월 평균 합계 ${M.won(rep.recurring.reduce((a, x) => a + x.perMonth, 0))})</h3>
-      <div class="table-wrap" style="margin-bottom:14px"><table>
-        <thead><tr><th>가맹점</th><th>카테고리</th><th class="num">월 평균</th><th class="num">감지 개월</th></tr></thead>
-        <tbody>${rep.recurring.map((x) => `<tr><td style="white-space:normal">${esc(x.name)}</td>
-          <td>${esc(M.categoryName(x.categoryId))}</td>
-          <td class="num">${M.won(x.perMonth)}</td><td class="num">${x.monthCount}개월</td></tr>`).join('')}</tbody>
-      </table></div>` : ''}
+  const st = (state.ui.cardPerf ||= {
+    targetId: targets[0].id,
+    preset: '',
+    fromDate: `${curYm}-01`,
+    toDate: td,
+    excludeAnnualFee: true,
+    excludeTax: true,
+    excludeHousing: false,
+    excludeInsurance: false,
+  });
+  state.ui.cardGoals ||= {};
 
-    <div class="card-head" style="margin-top:8px">
-      <h3 style="margin:0">텍스트 요약 리포트</h3>
-      <button type="button" class="btn" id="copyReport">요약 복사하기</button>
-    </div>
-    <pre id="reportText" style="white-space:pre-wrap;font:13px/1.7 inherit;background:var(--subtle);border:1px solid var(--line);padding:12px;border-radius:10px;margin:6px 0 0">${esc(M.reportText(rep))}</pre>
-  </details>`;
+  const applyPresetDates = (tgt, preset) => {
+    if (preset === 'this_month') return { from: `${curYm}-01`, to: td };
+    if (preset === 'last_month') return { from: `${prevYm}-01`, to: lastDayOf(prevYm) };
+    if (preset === '3m') return { from: shiftMonthsIso(td, -3), to: td };
+    if (preset === 'ytd') return { from: `${cy}-01-01`, to: td };
+    if (preset === '1y') return { from: shiftMonthsIso(td, -12), to: td };
+    if (preset === 'first') return { from: tgt?.firstDate || `${cy}-01-01`, to: td };
+    return { from: st.fromDate || `${curYm}-01`, to: st.toDate || td };
+  };
+
+  if (initialTargetId && targets.some((t) => t.id === initialTargetId)) {
+    st.targetId = initialTargetId;
+    const picked = targets.find((t) => t.id === initialTargetId);
+    st.preset = picked?.isAnnualCard ? 'first' : 'this_month';
+    const dRange = applyPresetDates(picked, st.preset);
+    st.fromDate = dRange.from;
+    st.toDate = dRange.to;
+  } else if (!targets.some((t) => t.id === st.targetId)) {
+    st.targetId = targets[0].id;
+    st.preset = targets[0].isAnnualCard ? 'first' : 'this_month';
+    const dRange = applyPresetDates(targets[0], st.preset);
+    st.fromDate = dRange.from;
+    st.toDate = dRange.to;
+  }
+
+  const presets = [
+    ['this_month', '이번 달'],
+    ['last_month', '지난달'],
+    ['first', '첫 사용일~오늘 (연간실적)'],
+    ['3m', '최근 3개월'],
+    ['ytd', '올해 누적'],
+    ['1y', '최근 1년'],
+  ];
+  const goalQuick = [
+    [300000, '30만'],
+    [500000, '50만'],
+    [1000000, '100만'],
+    [12000000, '1,200만'],
+    [24000000, '2,400만'],
+  ];
+
+  openBankModal({
+    title: '🎯 카드별 기간 결제 · 실적 조회',
+    subtitle: '원하는 날짜 구간의 총 결제액과 연회비·세금 등 실적 제외 차감액을 계산합니다',
+    size: 'wide',
+    bodyHtml: `
+      <div class="row-2" style="margin-bottom:8px">
+        <label class="field" style="margin-bottom:4px">조회할 카드
+          <select id="cpCard">
+            ${targets.map((t) => `<option value="${esc(t.id)}" ${t.id === st.targetId ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field" style="margin-bottom:4px">목표 실적 금액 (원)
+          <input id="cpGoal" type="number" inputmode="numeric" step="100000" min="0" placeholder="예: 500000 또는 12000000">
+        </label>
+      </div>
+      <div class="pick" id="cpGoalPick" style="margin-bottom:10px">
+        <span class="muted" style="align-self:center;margin-right:4px">목표 빠른선택</span>
+        ${goalQuick.map(([v, lbl]) => `<button type="button" data-cp-goal="${v}" style="padding:4px 10px;font-size:12px">${lbl}</button>`).join('')}
+      </div>
+
+      <div class="field-label">조회 기간 선택</div>
+      <div class="pick" id="cpPresetPick" style="margin-bottom:8px">
+        ${presets.map(([k, lbl]) => `<button type="button" data-cp-preset="${k}" class="${st.preset === k ? 'is-active' : ''}" style="padding:5px 11px;font-size:12.5px">${lbl}</button>`).join('')}
+      </div>
+      <div class="row-2" style="margin-bottom:10px">
+        <label class="field" style="margin-bottom:4px">시작일
+          <input type="date" id="cpFrom" value="${esc(st.fromDate)}">
+        </label>
+        <label class="field" style="margin-bottom:4px">종료일
+          <input type="date" id="cpTo" value="${esc(st.toDate)}">
+        </label>
+      </div>
+
+      <div class="field-label">카드사 실적 제외 항목 (클릭하여 제외/포함 전환)</div>
+      <div class="filter-chips" id="cpExclChips">
+        <button type="button" class="filter-chip ${st.excludeAnnualFee ? 'is-on' : ''}" data-cp-excl="excludeAnnualFee">${st.excludeAnnualFee ? '✓ ' : ''}연회비 제외</button>
+        <button type="button" class="filter-chip ${st.excludeTax ? 'is-on' : ''}" data-cp-excl="excludeTax">${st.excludeTax ? '✓ ' : ''}세금·공과금 제외</button>
+        <button type="button" class="filter-chip ${st.excludeHousing ? 'is-on' : ''}" data-cp-excl="excludeHousing">${st.excludeHousing ? '✓ ' : ''}관리비·도시가스 제외</button>
+        <button type="button" class="filter-chip ${st.excludeInsurance ? 'is-on' : ''}" data-cp-excl="excludeInsurance">${st.excludeInsurance ? '✓ ' : ''}보험료 제외</button>
+      </div>
+
+      <div id="cpResult"></div>
+    `,
+    onMount: ({ q, qa, close }) => {
+      const cardEl = q('#cpCard');
+      const goalEl = q('#cpGoal');
+      const fromEl = q('#cpFrom');
+      const toEl = q('#cpTo');
+      const resEl = q('#cpResult');
+
+      const syncGoalInput = () => {
+        const tgt = targets.find((t) => t.id === cardEl.value) || targets[0];
+        const saved = state.ui.cardGoals[tgt.id];
+        const gVal = saved != null ? Number(saved) : (tgt.defaultGoal || 500000);
+        goalEl.value = gVal;
+        qa('[data-cp-goal]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.cpGoal) === gVal));
+      };
+
+      const paint = () => {
+        st.targetId = cardEl.value;
+        st.fromDate = fromEl.value;
+        st.toDate = toEl.value;
+        const goal = Math.max(0, Number(goalEl.value) || 0);
+        state.ui.cardGoals[st.targetId] = goal;
+        saveUI();
+
+        const sum = M.cardPeriodSummary({
+          targetId: st.targetId,
+          fromDate: st.fromDate,
+          toDate: st.toDate,
+          excludeAnnualFee: st.excludeAnnualFee,
+          excludeTax: st.excludeTax,
+          excludeHousing: st.excludeHousing,
+          excludeInsurance: st.excludeInsurance,
+        });
+
+        const pct = goal > 0 ? Math.min(100, Math.round((sum.recognizedSum / goal) * 1000) / 10) : 0;
+        const remain = goal > 0 ? goal - sum.recognizedSum : 0;
+        const exclParts = [];
+        if (sum.exclDetail.annualFee) exclParts.push(`연회비 ${M.eokMan(sum.exclDetail.annualFee)}`);
+        if (sum.exclDetail.tax) exclParts.push(`세금 ${M.eokMan(sum.exclDetail.tax)}`);
+        if (sum.exclDetail.housing) exclParts.push(`관리비·가스 ${M.eokMan(sum.exclDetail.housing)}`);
+        if (sum.exclDetail.insurance) exclParts.push(`보험 ${M.eokMan(sum.exclDetail.insurance)}`);
+
+        resEl.innerHTML = `
+          <div class="perf-hero">
+            <div class="perf-hero-grid">
+              <div>
+                <div class="perf-hero-kicker">실적 인정 추정액 (${esc(st.fromDate || '처음')} ~ ${esc(st.toDate || '오늘')} · ${sum.recognizedCount}건)</div>
+                <div class="perf-hero-val">${M.eokMan(sum.recognizedSum)}</div>
+                <div class="perf-hero-exact">정확한 금액 ${M.won(sum.recognizedSum)}</div>
+              </div>
+              <div style="text-align:right">
+                <div class="perf-hero-kicker">기간 내 총 결제액 (${sum.count}건)</div>
+                <div style="font-size:20px;font-weight:800;margin-top:3px">${M.eokMan(sum.grossSum)}</div>
+                <div class="perf-hero-exact">${sum.excludedSum
+                  ? `실적 제외 −${M.eokMan(sum.excludedSum)} (${exclParts.join(' · ')})`
+                  : M.won(sum.grossSum)}</div>
+              </div>
+            </div>
+            ${goal > 0 ? `
+              <div class="perf-bar-track ${remain <= 0 ? 'done' : ''}"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>
+              <div class="perf-goal-meta">
+                <span>목표 <b>${M.eokMan(goal)}</b> 대비 <b>${pct.toFixed(1)}%</b></span>
+                <span>${remain <= 0
+                  ? `<b>✓ 목표 달성 완료 (+${M.eokMan(-remain)} 초과)</b>`
+                  : `목표까지 <b>${M.eokMan(remain)}</b> (${M.won(remain)}) 남음`}</span>
+              </div>
+            ` : ''}
+          </div>
+
+          ${sum.byMonth.length > 1 ? `
+            <div style="margin-bottom:10px">
+              <div class="field-label">월별 인정 실적 추이</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${sum.byMonth.map((m) => `<span class="chip" style="font-size:12px;padding:4px 10px">${esc(m.month)} · <b>${M.eokMan(m.sum)}</b></span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${sum.byCat.length ? `
+            <div style="margin-bottom:10px">
+              <div class="field-label">주요 소비 카테고리 (실적 인정분)</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px">
+                ${sum.byCat.slice(0, 6).map((c) => `<span class="chip" style="font-size:12px;padding:4px 10px">${esc(c.name)} <b>${M.eokMan(c.sum)}</b></span>`).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:8px">
+            <span class="muted">기간 내 결제 내역 (${sum.rows.length}건${sum.rows.length > 80 ? ' 중 최근 80건 미리보기' : ''})</span>
+            <button type="button" class="btn btn-quiet" id="cpJumpArchive" style="font-size:12px;padding:5px 10px">🗂️ 아카이브에서 전체 열기 ›</button>
+          </div>
+          ${sum.rows.length ? `
+            <div class="table-wrap" style="max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:10px">
+              <table>
+                <thead><tr><th>날짜</th><th>가맹점</th><th>분류</th><th class="num">결제액</th></tr></thead>
+                <tbody>${sum.rows.slice(0, 80).map((r) => `<tr class="${r.exclReason ? 'is-excluded' : ''}">
+                  <td>${esc(r.tx.date.slice(5))}</td>
+                  <td style="white-space:normal">${esc(r.tx.merchant)}${r.exclReason ? ` <span class="badge badge-warn">제외: ${esc(r.exclReason)}</span>` : ''}</td>
+                  <td>${esc(M.categoryName(r.tx.categoryId))}</td>
+                  <td class="num ${r.amt < 0 ? 'pos' : ''}"><b>${M.won(r.amt)}</b></td>
+                </tr>`).join('')}</tbody>
+              </table>
+            </div>
+          ` : '<p class="muted">선택한 기간에 결제된 카드 내역이 없습니다.</p>'}
+        `;
+
+        const jumpBtn = q('#cpJumpArchive');
+        if (jumpBtn) {
+          jumpBtn.onclick = () => {
+            const tgt = sum.target;
+            state.ui.view = 'spend';
+            state.ui.spendSub = 'archive';
+            state.ui.fromDash = true;
+            state.ui.filter = {
+              ...newFilter(''),
+              from: st.fromDate,
+              to: st.toDate,
+              acct: tgt && !tgt.isGroup ? tgt.id : '',
+              accts: tgt && tgt.isGroup && tgt.id !== 'grp_all_cards' ? tgt.accountIds : (tgt?.id === 'grp_all_cards' ? tgt.accountIds : null),
+            };
+            saveUI();
+            close();
+            render();
+            window.scrollTo(0, 0);
+          };
+        }
+      };
+
+      syncGoalInput();
+      cardEl.onchange = () => {
+        const tgt = targets.find((t) => t.id === cardEl.value) || targets[0];
+        st.preset = tgt.isAnnualCard ? 'first' : 'this_month';
+        const dRange = applyPresetDates(tgt, st.preset);
+        fromEl.value = dRange.from;
+        toEl.value = dRange.to;
+        qa('[data-cp-preset]').forEach((b) => b.classList.toggle('is-active', b.dataset.cpPreset === st.preset));
+        syncGoalInput();
+        paint();
+      };
+      goalEl.oninput = () => {
+        const v = Number(goalEl.value) || 0;
+        qa('[data-cp-goal]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.cpGoal) === v));
+        paint();
+      };
+      qa('[data-cp-goal]').forEach((b) => {
+        b.onclick = () => {
+          goalEl.value = b.dataset.cpGoal;
+          qa('[data-cp-goal]').forEach((x) => x.classList.toggle('is-active', x === b));
+          paint();
+        };
+      });
+      qa('[data-cp-preset]').forEach((b) => {
+        b.onclick = () => {
+          st.preset = b.dataset.cpPreset;
+          const tgt = targets.find((t) => t.id === cardEl.value) || targets[0];
+          const dRange = applyPresetDates(tgt, st.preset);
+          fromEl.value = dRange.from;
+          toEl.value = dRange.to;
+          qa('[data-cp-preset]').forEach((x) => x.classList.toggle('is-active', x === b));
+          paint();
+        };
+      });
+      const onCustomDate = () => {
+        st.preset = 'custom';
+        qa('[data-cp-preset]').forEach((x) => x.classList.remove('is-active'));
+        paint();
+      };
+      fromEl.onchange = onCustomDate;
+      toEl.onchange = onCustomDate;
+      qa('[data-cp-excl]').forEach((b) => {
+        b.onclick = () => {
+          const key = b.dataset.cpExcl;
+          st[key] = !st[key];
+          b.classList.toggle('is-on', st[key]);
+          const baseTxt = b.textContent.replace(/^✓\s*/, '');
+          b.textContent = (st[key] ? '✓ ' : '') + baseTxt;
+          paint();
+        };
+      });
+
+      paint();
+    },
+  });
+}
+
+/** 카드별 6개월 사용량 비교 그래프·표 팝업 모달 */
+function openCard6MoModal(cur, drillFn) {
+  openBankModal({
+    title: '💳 카드별 6개월 사용량 추세 비교',
+    subtitle: '회사 경비(집계 제외)를 뺀 가계 카드별 월간 결제 추이입니다',
+    size: 'xwide',
+    bodyHtml: `
+      <div style="display:flex;justify-content:flex-end;margin-bottom:10px">
+        <div class="segmented" id="mCardOnceToggle">
+          <button type="button" data-m-once="0" class="${!state.ui.cardTrendOnce ? 'is-active' : ''}">일상 소비</button>
+          <button type="button" data-m-once="1" class="${state.ui.cardTrendOnce ? 'is-active' : ''}">일회성 포함 (총결제)</button>
+        </div>
+      </div>
+      <div id="mCard6MoBody"></div>
+    `,
+    onMount: ({ q, qa, close }) => {
+      const paint = () => {
+        const incOnce = !!state.ui.cardTrendOnce;
+        const ct = M.cardMonthlyTrends({ anchorMonth: cur, count: 6, includeOnce: incOnce });
+        const body = q('#mCard6MoBody');
+        body.innerHTML = `
+          <div class="chart-box compact" style="margin-bottom:14px"><canvas id="mChartCardTrend"></canvas></div>
+          <div class="table-wrap"><table class="sticky-first">
+            <thead>
+              <tr>
+                <th>카드명</th>
+                ${ct.months.map((m) => `<th class="num">${monthLabel(m)}</th>`).join('')}
+                <th class="num">월평균</th>
+                <th class="num">최근 ${ct.yearMonthCount}개월 누적</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${ct.cards.map((c) => `<tr>
+                <td class="tap-cell" data-mdrill-card="${esc(c.id)}" data-mdrill-mo="">
+                  <b>${esc(c.shortName)}</b>
+                  <div class="muted">${esc(M.userName(c.owner))}</div>
+                </td>
+                ${c.monthly.map((v, mi) => `<td class="num tap-cell" data-mdrill-card="${esc(c.id)}" data-mdrill-mo="${esc(ct.months[mi])}">
+                  ${v ? M.eokMan(v) : '<span class="muted">-</span>'}
+                </td>`).join('')}
+                <td class="num"><b>${M.eokMan(c.avg)}</b></td>
+                <td class="num" title="${esc(M.won(c.yearTotal))}"><b>${M.eokMan(c.yearTotal)}</b></td>
+              </tr>`).join('')}
+              <tr>
+                <td><b>카드 합계</b></td>
+                ${ct.monthTotals.map((v) => `<td class="num"><b>${v ? M.eokMan(v) : '-'}</b></td>`).join('')}
+                <td class="num muted">-</td>
+                <td class="num"><b>${M.eokMan(ct.cards.reduce((s, c) => s + c.yearTotal, 0))}</b></td>
+              </tr>
+            </tbody>
+          </table></div>
+        `;
+        requestAnimationFrame(() => {
+          cardTrendChart(q('#mChartCardTrend'), {
+            labels: ct.months.map(monthLabel),
+            cards: ct.cards,
+            onPick: (mi, di) => {
+              const card = ct.cards[di];
+              const mo = ct.months[mi];
+              if (card && mo && drillFn) { close(); drillFn({ month: mo, acct: card.id }); }
+            },
+          });
+        });
+        body.querySelectorAll('[data-mdrill-card]').forEach((cell) => {
+          cell.onclick = () => {
+            if (drillFn) {
+              close();
+              drillFn({ month: cell.dataset.mdrillMo || '', acct: cell.dataset.mdrillCard });
+            }
+          };
+        });
+      };
+      qa('[data-m-once]').forEach((b) => {
+        b.onclick = () => {
+          state.ui.cardTrendOnce = b.dataset.mOnce === '1';
+          qa('[data-m-once]').forEach((x) => x.classList.toggle('is-active', x === b));
+          saveUI();
+          paint();
+        };
+      });
+      paint();
+    },
+  });
+}
+
+/** 전체 카테고리 소비 막대 그래프 팝업 모달 */
+function openAllCategoryChartModal(cur, mos, drillFn) {
+  const rows = M.categoryTotalsFor(cur).filter((r) => r.major !== '일회성');
+  const prevMo = mos[mos.indexOf(cur) - 1];
+  const prev = prevMo ? new Map(M.categoryTotalsFor(prevMo).map((r) => [r.id, r.amount])) : null;
+  openBankModal({
+    title: `📊 ${monthLabel(cur)} 전체 카테고리별 소비`,
+    subtitle: `막대를 누르면 해당 카테고리 내역으로 이동합니다${prevMo ? ` (괄호는 ${monthLabel(prevMo)} 대비 증감)` : ''}`,
+    size: 'wide',
+    bodyHtml: `
+      <div class="chart-box tall"><canvas id="mChartCategory"></canvas></div>
+      <div class="legend">
+        <span><i style="background:var(--series-1)"></i>고정비</span>
+        <span><i style="background:var(--series-2)"></i>변동비</span>
+      </div>
+    `,
+    onMount: ({ q, close }) => {
+      requestAnimationFrame(() => {
+        categoryChart(q('#mChartCategory'), rows, {
+          compare: prev,
+          onPick: (r) => { if (drillFn) { close(); drillFn({ month: cur, cat: r.id }); } },
+        });
+      });
+    },
+  });
+}
+
+/** 월별 증감 분석 · 반복 고정구독 점검 · 요약 리포트 복사 팝업 모달 */
+function openMonthlyReportModal(cur, drillFn) {
+  const rep = M.report(cur);
+  const upDownTbl = (list, positive) => (list.length ? `<div class="table-wrap"><table><tbody>
+    ${list.map((c) => `<tr class="tap-row" data-mrep-cat="${esc(c.id)}"><td><b>${esc(c.name)}</b> ›</td>
+      <td class="num ${positive ? 'neg' : 'pos'}"><b>${c.diff > 0 ? '+' : ''}${M.eokMan(c.diff)}</b></td>
+      <td class="num muted">${M.eokMan(c.now)} (평균 ${M.eokMan(c.avg)})</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="muted">평균 대비 큰 변동 항목이 없습니다.</p>');
+
+  openBankModal({
+    title: `📄 ${monthLabel(cur)} 소비 증감 분석 · 정기구독 점검`,
+    subtitle: '직전 평균 대비 변동 항목, 상위 지출, 3개월 이상 반복되는 구독 결제입니다',
+    size: 'xwide',
+    bodyHtml: `
+      <div class="row-2" style="margin-bottom:14px">
+        <div>
+          <h3>평균 대비 늘어난 항목</h3>
+          ${upDownTbl(rep.changes.filter((c) => c.diff > 0).slice(0, 5), true)}
+        </div>
+        <div>
+          <h3>평균 대비 줄어든 항목</h3>
+          ${upDownTbl(rep.changes.filter((c) => c.diff < 0).slice(-5).reverse(), false)}
+        </div>
+      </div>
+
+      ${rep.big.length ? `<h3>${monthLabel(cur)} 상위 5대 지출 (일회성 제외)</h3>
+        <div class="table-wrap" style="margin-bottom:14px"><table>
+          <thead><tr><th>날짜</th><th>가맹점</th><th>카테고리</th><th class="num">금액</th></tr></thead>
+          <tbody>${rep.big.map((b) => `<tr><td>${b.date.slice(5)}</td><td>${esc(b.merchant)}</td>
+            <td>${esc(b.category)}</td><td class="num"><b>${M.eokMan(b.amount)}</b> <span class="muted">(${M.won(b.amount)})</span></td></tr>`).join('')}</tbody>
+        </table></div>` : ''}
+
+      ${rep.recurring.length ? `<h3>매달 반복되는 고정·구독 결제 (${rep.recurring.length}건 · 월 평균 합계 ${M.eokMan(rep.recurring.reduce((a, x) => a + x.perMonth, 0))})</h3>
+        <div class="table-wrap" style="margin-bottom:14px"><table>
+          <thead><tr><th>가맹점</th><th>카테고리</th><th class="num">월 평균</th><th class="num">감지 개월</th></tr></thead>
+          <tbody>${rep.recurring.map((x) => `<tr><td style="white-space:normal">${esc(x.name)}</td>
+            <td>${esc(M.categoryName(x.categoryId))}</td>
+            <td class="num"><b>${M.won(x.perMonth)}</b></td><td class="num">${x.monthCount}개월</td></tr>`).join('')}</tbody>
+        </table></div>` : ''}
+
+      <div class="card-head" style="margin-top:8px">
+        <h3 style="margin:0">텍스트 요약 리포트</h3>
+        <button type="button" class="btn btn-primary" id="mCopyReport">요약 복사하기</button>
+      </div>
+      <pre id="mReportText" style="white-space:pre-wrap;font:13px/1.7 inherit;background:var(--subtle);border:1px solid var(--line);padding:12px;border-radius:10px;margin:6px 0 0">${esc(M.reportText(rep))}</pre>
+    `,
+    onMount: ({ q, qa, close }) => {
+      qa('[data-mrep-cat]').forEach((tr) => {
+        tr.onclick = () => { if (drillFn) { close(); drillFn({ month: cur, cat: tr.dataset.mrepCat }); } };
+      });
+      const copyBtn = q('#mCopyReport');
+      if (copyBtn) {
+        copyBtn.onclick = async () => {
+          const text = q('#mReportText').textContent;
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch {
+            const ta = document.createElement('textarea');
+            ta.value = text; document.body.appendChild(ta); ta.select();
+            document.execCommand('copy'); ta.remove();
+          }
+          toast('월별 요약 리포트를 복사했습니다.');
+        };
+      }
+    },
+  });
 }
 
 function transactionsHtml() {
   const f = (state.ui.filter ||= newFilter(thisMonth()));
   const mos = M.months();
-  const chips = [f.month && `${Number(f.month.slice(5))}월`, f.type && f.type !== 'expense' && TYPES[f.type],
-    f.major, f.cat && M.categoryName(f.cat), f.acct && acctLabel(f.acct)].filter(Boolean);
+  const rangeTxt = (f.from || f.to) ? `${f.from || '처음'} ~ ${f.to || '오늘'}` : '';
+  const chips = [
+    f.month && `${Number(f.month.slice(5))}월`,
+    rangeTxt,
+    f.type && f.type !== 'expense' && TYPES[f.type],
+    f.major,
+    f.cat && M.categoryName(f.cat),
+    f.acct && acctLabel(f.acct),
+    Array.isArray(f.accts) && f.accts.length > 1 && `선택 카드 ${f.accts.length}종 합산`,
+  ].filter(Boolean);
   return `
-  ${state.ui.fromDash ? `<div class="drill-bar">
-    <button class="btn btn-quiet" id="backDash" type="button">‹ 월별·카드 추세로</button>
+  ${(state.ui.fromDash || rangeTxt || (Array.isArray(f.accts) && f.accts.length)) ? `<div class="drill-bar">
+    <button class="btn btn-quiet" id="backDash" type="button">‹ 소비 · 카드 요약으로</button>
     <span>${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join(' ')}</span>
     <button class="btn btn-quiet" id="clearFilter" type="button">필터 초기화</button>
   </div>` : ''}
   <div class="filters">
     <label class="field">기준 월
-      <select id="fMonth"><option value="">전체 기간</option>
+      <select id="fMonth"><option value="">기간 직접 지정 / 전체</option>
         ${mos.map((m) => `<option value="${m}" ${m === f.month ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+    <label class="field">시작일
+      <input id="fFrom" type="date" value="${esc(f.from || '')}"></label>
+    <label class="field">종료일
+      <input id="fTo" type="date" value="${esc(f.to || '')}"></label>
     <label class="field">결제수단 (카드·통장)
       <select id="fAcct"></select></label>
     <label class="field">카테고리
@@ -1552,7 +2288,7 @@ function transactionsHtml() {
       <input id="fQ" type="search" placeholder="가맹점·메모 검색" value="${esc(f.q)}"></label>
   </div>
   <details class="card fold" id="acctFold" ${state.ui.acctSumOpen ? 'open' : ''}>
-    <summary><h2>결제수단별 합계</h2><span class="muted">현재 조건 기준 · 카드를 누르면 해당 수단만 필터링</span></summary>
+    <summary><h2>결제수단별 합계</h2><span class="muted">현재 필터 기간 기준 · 클릭 시 해당 수단만 보기</span></summary>
     <div id="acctSum"></div>
   </details>
   <div class="card"><div id="txTable"></div></div>`;
@@ -1567,10 +2303,18 @@ function sumOf(list) {
 
 function filteredTx({ skipAcct = false } = {}) {
   const f = state.ui.filter;
+  const acctMatch = (t) => {
+    if (skipAcct) return true;
+    if (Array.isArray(f.accts) && f.accts.length) return f.accts.includes(t.accountId);
+    if (!f.acct) return true;
+    return f.acct === '_none' ? !t.accountId : t.accountId === f.acct;
+  };
   return M.visibleTx().filter((t) => (!f.month || t.date.startsWith(f.month))
+    && (!f.from || t.date >= f.from)
+    && (!f.to || t.date <= f.to)
     && (!f.type || t.type === f.type)
     && (!f.cat || t.categoryId === f.cat)
-    && (skipAcct || !f.acct || (f.acct === '_none' ? !t.accountId : t.accountId === f.acct))
+    && acctMatch(t)
     && (!f.major || (t.type === 'expense' && M.majorOf(t.categoryId) === f.major))
     && (!f.q || (t.merchant || '').toLowerCase().includes(f.q.toLowerCase()) || (t.memo || '').toLowerCase().includes(f.q.toLowerCase())))
     .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
@@ -1787,6 +2531,14 @@ function mountSpend() {
     return;
   }
 
+  const topPerfBtn = document.getElementById('btnOpenCardPerf');
+  if (topPerfBtn) {
+    topPerfBtn.onclick = () => {
+      const fAcct = state.ui.spendSub === 'archive' ? (state.ui.filter?.acct || '') : '';
+      openCardPerfModal(fAcct);
+    };
+  }
+
   document.querySelectorAll('[data-spend-sub]').forEach((b) => {
     b.onclick = () => {
       state.ui.spendSub = b.dataset.spendSub;
@@ -1833,63 +2585,35 @@ function mountSpend() {
     },
   });
 
-  const incOnce = !!state.ui.cardTrendOnce;
-  const cardTrends = M.cardMonthlyTrends({ anchorMonth: cur, count: 6, includeOnce: incOnce });
-  document.querySelectorAll('[data-card-once]').forEach((b) => {
-    b.onclick = () => {
-      state.ui.cardTrendOnce = b.dataset.cardOnce === '1';
-      saveUI();
-      render();
-    };
+  document.querySelectorAll('[data-open-cardperf]').forEach((btn) => {
+    btn.onclick = () => openCardPerfModal(btn.dataset.openCardperf);
   });
-  if (cardTrends.cards.length && document.getElementById('chartCardTrend')) {
-    cardTrendChart(document.getElementById('chartCardTrend'), {
-      labels: cardTrends.months.map(monthLabel),
-      cards: cardTrends.cards,
-      onPick: (mi, di) => {
-        const card = cardTrends.cards[di];
-        const mo = cardTrends.months[mi];
-        if (card && mo) drill({ month: mo, acct: card.id });
-      },
-    });
-  }
-  document.querySelectorAll('[data-drill-card]').forEach((cell) => {
-    cell.onclick = () => drill({ month: cell.dataset.drillMo || '', acct: cell.dataset.drillCard });
-  });
-
-  const rows = M.categoryTotalsFor(cur).filter((r) => r.major !== '일회성');
-  const prevMo = mos[mos.indexOf(cur) - 1];
-  const prev = prevMo ? new Map(M.categoryTotalsFor(prevMo).map((r) => [r.id, r.amount])) : null;
-  categoryChart(document.getElementById('chartCategory'), rows, {
-    compare: prev,
-    onPick: (row) => drill({ month: cur, cat: row.id }),
-  });
+  const btn6Mo = document.getElementById('btnOpenCard6Mo');
+  if (btn6Mo) btn6Mo.onclick = () => openCard6MoModal(cur, drill);
+  const menuPerf = document.getElementById('menuCardPerf');
+  if (menuPerf) menuPerf.onclick = () => openCardPerfModal('');
+  const menu6Mo = document.getElementById('menuCard6Mo');
+  if (menu6Mo) menu6Mo.onclick = () => openCard6MoModal(cur, drill);
+  const menuRep = document.getElementById('menuMonthReport');
+  if (menuRep) menuRep.onclick = () => openMonthlyReportModal(cur, drill);
+  const btnAllCat = document.getElementById('btnOpenAllCatChart');
+  if (btnAllCat) btnAllCat.onclick = () => openAllCategoryChartModal(cur, mos, drill);
 
   document.querySelectorAll('[data-drill-cat]').forEach((tr) => {
     tr.onclick = () => drill({ month: cur, cat: tr.dataset.drillCat });
   });
+  document.querySelectorAll('[data-drill-major]').forEach((el) => {
+    el.onclick = () => drill({ month: cur, major: el.dataset.drillMajor });
+  });
   document.querySelectorAll('[data-drill-tile]').forEach((el) => {
     const k = el.dataset.drillTile;
-    el.onclick = () => drill(k === 'income' ? { month: cur, type: 'income' } : { month: cur, major: k });
+    el.onclick = () => {
+      if (k === 'income') drill({ month: cur, type: 'income' });
+      else if (k === 'all_spend') drill({ month: cur, type: 'expense' });
+      else drill({ month: cur, major: k });
+    };
     el.onkeydown = (e) => { if (e.key === 'Enter') el.onclick(); };
   });
-
-  const repFold = document.getElementById('repDetailFold');
-  if (repFold) repFold.ontoggle = () => { state.ui.repOpen = repFold.open; saveUI(); };
-  const copyBtn = document.getElementById('copyReport');
-  if (copyBtn) {
-    copyBtn.onclick = async () => {
-      const text = document.getElementById('reportText').textContent;
-      try {
-        await navigator.clipboard.writeText(text);
-      } catch {
-        const ta = document.createElement('textarea');
-        ta.value = text; document.body.appendChild(ta); ta.select();
-        document.execCommand('copy'); ta.remove();
-      }
-      toast('월별 요약 리포트를 복사했습니다.');
-    };
-  }
 }
 
 function mountArchiveSub() {
@@ -1906,18 +2630,49 @@ function mountArchiveSub() {
     document.getElementById('txTable').innerHTML = txTableHtml();
     document.getElementById('acctSum').innerHTML = acctSumHtml();
     document.querySelectorAll('#acctSum tr[data-acct]').forEach((tr) => {
-      tr.onclick = () => { f.acct = f.acct === tr.dataset.acct ? '' : tr.dataset.acct; fillAcct(); draw(); };
+      tr.onclick = () => { f.accts = null; f.acct = f.acct === tr.dataset.acct ? '' : tr.dataset.acct; fillAcct(); draw(); };
     });
     bindRows();
   };
   fillAcct();
   const fold = document.getElementById('acctFold');
   if (fold) fold.ontoggle = () => { state.ui.acctSumOpen = fold.open; saveUI(); };
+  const moEl = document.getElementById('fMonth');
+  const fromEl = document.getElementById('fFrom');
+  const toEl = document.getElementById('fTo');
+  if (moEl) {
+    moEl.onchange = () => {
+      f.month = moEl.value;
+      if (f.month) {
+        f.from = '';
+        f.to = '';
+        if (fromEl) fromEl.value = '';
+        if (toEl) toEl.value = '';
+      }
+      draw();
+    };
+  }
+  const onRangeChange = () => {
+    f.from = fromEl?.value || '';
+    f.to = toEl?.value || '';
+    if (f.from || f.to) {
+      f.month = '';
+      if (moEl) moEl.value = '';
+    }
+    draw();
+  };
+  if (fromEl) fromEl.onchange = onRangeChange;
+  if (toEl) toEl.onchange = onRangeChange;
+
   const on = (id, key, ev = 'change') => {
     const el = document.getElementById(id);
-    if (el) el.addEventListener(ev, () => { f[key] = el.value; draw(); });
+    if (el) el.addEventListener(ev, () => {
+      if (key === 'acct') f.accts = null;
+      f[key] = el.value;
+      draw();
+    });
   };
-  on('fMonth', 'month'); on('fType', 'type'); on('fCat', 'cat'); on('fAcct', 'acct'); on('fQ', 'q', 'input');
+  on('fType', 'type'); on('fCat', 'cat'); on('fAcct', 'acct'); on('fQ', 'q', 'input');
 
   const back = document.getElementById('backDash');
   if (back) back.onclick = () => { state.ui.fromDash = false; state.ui.spendSub = 'trend'; saveUI(); render(); };
@@ -1954,9 +2709,12 @@ export function loanInsView() {
 
   const bar = `<div class="subnav-bar">
     <div class="subnav" role="tablist">
-      <button type="button" data-li-sub="loan" class="${sub === 'loan' ? 'is-active' : ''}">🏦 대출 (${M.manwon(ls.balance)}원)</button>
-      <button type="button" data-li-sub="insurance" class="${sub === 'insurance' ? 'is-active' : ''}">🛡️ 보험 (월 ${M.manwon(ins.monthly)}원)</button>
+      <button type="button" data-li-sub="loan" class="${sub === 'loan' ? 'is-active' : ''}">🏦 대출 (${M.eokMan(ls.balance)})</button>
+      <button type="button" data-li-sub="insurance" class="${sub === 'insurance' ? 'is-active' : ''}">🛡️ 보험 (월 ${M.eokMan(ins.monthly)})</button>
     </div>
+    ${sub === 'loan'
+      ? '<button type="button" class="btn btn-primary" id="btnTopPrepay" style="font-size:12.5px;padding:6px 12px">🧮 중도상환 계산기</button>'
+      : '<button type="button" class="btn" id="btnTopInsArchive" style="font-size:12.5px;padding:6px 12px">🧾 전체 납입 내역</button>'}
   </div>`;
   return bar + (sub === 'loan' ? loanViewHtml() : insuranceViewHtml());
 }
@@ -1976,256 +2734,707 @@ function loanViewHtml() {
       <h2>등록된 대출이 없습니다</h2>
       <p class="muted">주택담보대출, 학자금 대출, 가족 차용 등을 등록하면 원금·이자 분해와 상환 곡선을 보여줍니다.</p>
       <div class="btn-row" style="margin-top:12px">
-        ${editable() ? '<button class="btn btn-primary" id="addLoan">+ 대출 추가</button>'
-    : '<span class="muted">상단 <b>편집</b> 버튼을 누르면 추가할 수 있습니다.</span>'}
+        <button class="btn btn-primary" id="btnEmptyAddLoan">+ 대출 추가</button>
       </div></div>`;
   }
   const s = M.loanSummary(list);
   const done = s.lastEnd ? s.lastEnd.slice(0, 7).replace('-', '년 ') + '월' : '-';
 
-  const loanCards = list.map((l) => {
+  const loanCards = list.map((l, idx) => {
     const paidPct = l.principal > 0 ? Math.max(0, Math.min(100, ((l.principal - l.balance) / l.principal) * 100)) : 0;
-    return `<div class="fund-card">
-      <div class="fund-top">
-        <div>
-          <div class="fund-name">${esc(l.name)}</div>
-          <div class="fund-acct">${esc(M.userName(l.owner))} · ${esc(l.bank || '')} ${esc(l.number || '')}</div>
+    const mPay = M.loanPayment(l);
+    return `<div class="fund-card tap" data-open-loan="${idx}" style="cursor:pointer" role="button" tabindex="0">
+      <div>
+        <div class="fund-top">
+          <div>
+            <div class="fund-name">${esc(l.name)}</div>
+            <div class="muted" style="font-size:12px;margin-top:2px">${esc(M.userName(l.owner))}${l.bank ? ` · ${esc(l.bank)}` : ''}${l.endDate ? ` · 만기 ${esc(l.endDate.slice(0, 7))}` : ''}</div>
+          </div>
+          ${l.family
+            ? '<button type="button" class="badge badge-warn" data-goto-gift style="cursor:pointer">가족차용 관리 ›</button>'
+            : `<span class="badge badge-good">금리 ${l.rate}%</span>`}
         </div>
-        ${l.family ? '<button type="button" class="badge badge-warn" data-goto-gift style="cursor:pointer">가족차용 사후관리 ›</button>'
-          : `<span class="badge badge-muted">금리 ${l.rate}%</span>`}
+        <div class="fund-val-big" style="margin-top:8px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)}</div>
+        <div class="fund-sub-line">
+          <span>정확한 잔액 ${M.won(l.balance)}</span>
+          <span>· 월 <b>${mPay ? M.eokMan(mPay) : '0원'}</b></span>
+        </div>
       </div>
-      <div class="fund-val">${M.won(l.balance)}</div>
-      <div class="fund-meta">
-        <span class="muted">원금 ${M.manwon(l.principal)}원 중 ${paidPct.toFixed(1)}% 상환</span>
-        <span><b>월 ${M.won(M.loanPayment(l))}</b></span>
+      <div>
+        <div class="mini-bar" style="margin-top:8px"><i style="width:${paidPct.toFixed(1)}%"></i></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px" class="muted">
+          <span>원금 ${M.eokMan(l.principal)} 중 <b>${paidPct.toFixed(1)}%</b> 상환</span>
+          <span style="color:var(--brand);font-weight:700">상세 · 스케줄 ›</span>
+        </div>
       </div>
-      <div class="mini-bar"><i style="width:${paidPct.toFixed(1)}%"></i></div>
     </div>`;
   }).join('');
 
   return `
+  ${editable() ? `<div class="notice" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <span><b>편집 모드</b> · 개별 대출 카드를 누르거나 대출 원장을 열어 잔액·금리·만기를 수정할 수 있습니다.</span>
+    <button type="button" class="btn btn-primary" id="btnQuickLoanLedger" style="font-size:12px;padding:5px 11px">📋 대출 원장 편집 열기</button>
+  </div>` : ''}
+
   <div class="grid" style="margin-bottom:14px">
-    <div class="tile"><div class="label">남은 총 대출 잔액</div><div class="value">${M.won(s.balance)}</div>
-      <div class="sub">원금 합계 ${M.manwon(s.principal)}원 중 ${M.pct(s.paidRatio)} 상환</div></div>
-    <div class="tile"><div class="label">매달 나가는 원리금</div><div class="value">${M.won(s.payment)}</div>
-      <div class="sub">이자 ${M.manwon(s.interestThisMonth)}원 + 원금 ${M.manwon(s.principalThisMonth)}원</div></div>
-    <div class="tile"><div class="label">잔여 기간 총 예상 이자</div><div class="value">${M.won(s.remainInterest)}</div>
-      <div class="sub">현 금리·상환 조건 유지 기준</div></div>
-    <div class="tile"><div class="label">최종 완납 예정</div><div class="value">${done}</div>
-      <div class="sub">${s.lastEnd ? `약 ${Math.max(0, Math.round(M.monthsBetween(today(), s.lastEnd) / 12))}년 남음` : '-'}</div></div>
+    <div class="tile">
+      <div class="label">남은 총 대출 잔액</div>
+      <div class="value" title="${esc(M.won(s.balance))}">${M.eokMan(s.balance)}</div>
+      <div class="sub">${M.won(s.balance)} · ${M.pct(s.paidRatio)} 상환</div>
+    </div>
+    <div class="tile">
+      <div class="label">매달 나가는 원리금</div>
+      <div class="value" title="${esc(M.won(s.payment))}">${M.eokMan(s.payment)}</div>
+      <div class="sub">이자 ${M.eokMan(s.interestThisMonth)} + 원금 ${M.eokMan(s.principalThisMonth)}</div>
+    </div>
+    <div class="tile">
+      <div class="label">잔여 총 예상 이자</div>
+      <div class="value" title="${esc(M.won(s.remainInterest))}">${M.eokMan(s.remainInterest)}</div>
+      <div class="sub">현 금리·상환 조건 유지 시</div>
+    </div>
+    <div class="tile">
+      <div class="label">최종 완납 예정</div>
+      <div class="value">${done}</div>
+      <div class="sub">${s.lastEnd ? `약 ${Math.max(0, Math.round(M.monthsBetween(today(), s.lastEnd) / 12))}년 남음` : '-'}</div>
+    </div>
   </div>
 
   <div class="card">
     <div class="card-head">
-      <h2>대출별 잔액 및 상환 진행률</h2>
-      <span class="muted">매달 원금 상환분(${M.manwon(s.principalThisMonth)}원)만큼 순자산이 늘어납니다</span>
+      <div>
+        <h2>보유 대출 현황</h2>
+        <div class="muted">매달 원금 상환분(${M.eokMan(s.principalThisMonth)})만큼 순자산이 자동 증가합니다 · 카드를 누르면 상세 스케줄이 열립니다</div>
+      </div>
     </div>
     <div class="fund-grid">${loanCards}</div>
   </div>
 
-  <div class="card">
-    <div class="card-head"><h2>연도별 대출 잔액 감소 곡선</h2><span class="muted">현 조건 유지 시</span></div>
-    <div class="chart-box"><canvas id="chartLoan"></canvas></div>
-  </div>
+  <div class="menu-grid">
+    <button type="button" class="menu-tile" id="menuLoanPrepay">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🧮</div>
+        <div>
+          <div class="menu-tile-title">중도상환 이자 절감 계산기</div>
+          <div class="menu-tile-sub">여유 자금 상환 시 이자·기간 단축 효과</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuLoanChart">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📉</div>
+        <div>
+          <div class="menu-tile-title">연도별 대출 잔액 감소 곡선</div>
+          <div class="menu-tile-sub">만기까지의 잔액 변화 시뮬레이션 그래프</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuLoanLedger">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📋</div>
+        <div>
+          <div class="menu-tile-title">대출 조건 전체 원장 · 추가</div>
+          <div class="menu-tile-sub">잔액·금리·만기 일괄 편집 및 신규 등록</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuLoanPaid">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🧾</div>
+        <div>
+          <div class="menu-tile-title">통장 원리금 출금 아카이브</div>
+          <div class="menu-tile-sub">최근 자동이체 상환 내역 확인</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+  </div>`;
+}
 
-  <div class="card">
-    <div class="card-head"><h2>대출 조건 상세 원장</h2>
-      ${editable() ? '<button class="btn" id="addLoan">+ 대출 추가</button>' : ''}</div>
-    ${editable() ? '' : lockNote('대출 잔액·금리')}
-    <div class="table-wrap"><table>
-      <thead><tr><th>이름</th><th>사용자</th><th class="num">잔액</th><th class="num">금리</th><th>방식</th>
-        <th class="num">월 납입</th><th>만기</th>${editable() ? '<th></th>' : ''}</tr></thead>
-      <tbody id="loanBody"></tbody></table></div>
-  </div>
+function openLoanDetailModal(loan) {
+  if (!loan) return;
+  const sch = M.loanSchedule(loan);
+  const mPay = M.loanPayment(loan);
+  const firstRow = sch.rows[0] || { interest: 0, principal: 0 };
 
-  <div class="card">
-    <h2>중도상환 이자 절감 시뮬레이터</h2>
-    <div class="row-2" style="margin-top:10px">
-      <label class="field">추가 상환 가정 금액 (원)
-        <input id="prepayAmt" type="number" inputmode="numeric" placeholder="예: 50000000" value="50000000"></label>
-      <label class="field">대상 대출
-        <select id="prepayLoan">${list.filter((l) => !l.family).concat(list.filter((l) => l.family)).map((l) => `<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select></label>
-    </div>
-    <div id="prepayResult"></div>
-    <p class="muted" style="margin-top:8px">중도상환수수료는 제외된 참고 계산입니다.</p>
-  </div>
+  openBankModal({
+    title: loan.name,
+    subtitle: [M.userName(loan.owner), loan.bank, loan.number, loan.balanceDate && `잔액 기준일 ${loan.balanceDate}`].filter(Boolean).join(' · '),
+    size: 'wide',
+    bodyHtml: `
+      <div class="grid" style="margin-bottom:12px">
+        <div class="tile">
+          <div class="label">현재 대출 잔액</div>
+          <div class="value">${M.eokMan(loan.balance)}</div>
+          <div class="sub">${M.won(loan.balance)} (원금 ${M.eokMan(loan.principal)})</div>
+        </div>
+        <div class="tile">
+          <div class="label">적용 금리 · 상환 방식</div>
+          <div class="value">${loan.rate}%</div>
+          <div class="sub">${esc(M.LOAN_TYPES[loan.type] || loan.type)}${loan.rateNote ? ` · ${esc(loan.rateNote)}` : ''}</div>
+        </div>
+        <div class="tile">
+          <div class="label">이번 달 원리금 분해</div>
+          <div class="value">${mPay ? M.eokMan(mPay) : '0원'}</div>
+          <div class="sub">${mPay ? `이자 ${M.won(firstRow.interest)} + 원금 ${M.won(firstRow.principal)}` : '무이자·만기상환'}</div>
+        </div>
+      </div>
 
-  <details class="card fold">
-    <summary><h2>통장 대출원리금 출금 기록</h2><span class="muted">최근 12건</span></summary>
-    <div id="loanPaid"></div>
-  </details>`;
+      ${loan.memo ? `<div class="notice" style="margin-bottom:12px">${esc(loan.memo)}</div>` : ''}
+
+      <details class="card fold" ${editable() ? 'open' : ''} style="background:var(--subtle);margin-bottom:12px">
+        <summary><h2 style="font-size:14.5px">✏️ 잔액 · 금리 · 월 납입액 빠른 수정</h2><span class="muted">즉시 반영</span></summary>
+        <div class="row-2" style="margin-top:8px">
+          <label class="field">현재 잔액 (원)
+            <input type="number" inputmode="numeric" id="ldBal" value="${Number(loan.balance) || 0}">
+          </label>
+          <label class="field">금리 (%)
+            <input type="number" step="0.01" id="ldRate" value="${Number(loan.rate) || 0}">
+          </label>
+          <label class="field">월 납입액 (원 · 비워두면 자동 계산)
+            <input type="number" inputmode="numeric" id="ldPay" value="${loan.monthlyPayment || ''}" placeholder="자동 계산">
+          </label>
+          <label class="field">만기일
+            <input type="date" id="ldEnd" value="${esc(loan.endDate || '')}">
+          </label>
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary" id="ldSaveBtn">저장하기</button>
+        </div>
+      </details>
+
+      ${sch.rows.length ? `
+        <h3 style="margin:4px 0 8px">향후 12개월 예상 상환 스케줄 (잔여 총 이자 ${M.eokMan(sch.totalInterest)})</h3>
+        <div class="table-wrap" style="max-height:240px;overflow:auto;margin-bottom:12px"><table>
+          <thead><tr><th>회차·월</th><th class="num">원금 상환</th><th class="num">이자</th><th class="num">상환 후 잔액</th></tr></thead>
+          <tbody>${sch.rows.slice(0, 12).map((r) => `<tr>
+            <td>${esc(r.date.slice(0, 7))}</td>
+            <td class="num"><b>${M.won(r.principal)}</b></td>
+            <td class="num muted">${M.won(r.interest)}</td>
+            <td class="num">${M.eokMan(r.balance)} <span class="muted">(${M.won(r.balance)})</span></td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      ` : ''}
+
+      <div class="btn-row" style="justify-content:space-between">
+        <div class="btn-row">
+          ${!loan.family ? `<button type="button" class="btn btn-primary" id="ldJumpPrepay">🧮 이 대출 중도상환 계산</button>` : `<button type="button" class="btn btn-primary" id="ldJumpGift">가족차용 세무관리로 이동 ›</button>`}
+        </div>
+        <button type="button" class="btn btn-quiet" data-bm-close>닫기</button>
+      </div>
+    `,
+    onMount: ({ q, close }) => {
+      q('#ldSaveBtn').onclick = () => {
+        loan.balance = Math.round(Number(q('#ldBal').value) || 0);
+        loan.rate = Number(q('#ldRate').value) || 0;
+        loan.monthlyPayment = Number(q('#ldPay').value) || 0;
+        loan.endDate = q('#ldEnd').value;
+        loan.balanceDate = today();
+        touch();
+        close();
+        toast(`'${loan.name}' 정보를 업데이트했습니다.`);
+        render();
+      };
+      if (q('#ldJumpPrepay')) {
+        q('#ldJumpPrepay').onclick = () => { close(); openPrepayModal(loan.id); };
+      }
+      if (q('#ldJumpGift')) {
+        q('#ldJumpGift').onclick = () => { close(); state.ui.view = 'gift'; saveUI(); render(); window.scrollTo(0, 0); };
+      }
+    },
+  });
+}
+
+function openPrepayModal(initialLoanId = '') {
+  const list = M.visibleLoans();
+  if (!list.length) return;
+  const ordered = list.filter((l) => !l.family).concat(list.filter((l) => l.family));
+  const pickedId = initialLoanId && ordered.some((l) => l.id === initialLoanId) ? initialLoanId : ordered[0].id;
+  const quick = [[10000000, '1,000만'], [30000000, '3,000만'], [50000000, '5,000만'], [100000000, '1억']];
+
+  openBankModal({
+    title: '🧮 중도상환 이자 절감 계산기',
+    subtitle: '여유 자금으로 원금을 미리 상환했을 때 아끼는 총 이자와 기간 단축 효과입니다',
+    size: 'wide',
+    bodyHtml: `
+      <div class="row-2">
+        <label class="field">대상 대출
+          <select id="mPrepayLoan">${ordered.map((l) => `<option value="${esc(l.id)}" ${l.id === pickedId ? 'selected' : ''}>${esc(l.name)} (잔액 ${M.eokMan(l.balance)} · ${l.rate}%)</option>`).join('')}</select>
+        </label>
+        <label class="field">추가 상환 가정 금액 (원)
+          <input id="mPrepayAmt" type="number" inputmode="numeric" step="5000000" value="50000000">
+        </label>
+      </div>
+      <div class="pick" id="mPrepayPick">
+        ${quick.map(([v, lbl]) => `<button type="button" data-pp-amt="${v}" class="${v === 50000000 ? 'is-active' : ''}">${lbl}</button>`).join('')}
+      </div>
+      <div id="mPrepayResult"></div>
+      <p class="muted" style="margin-top:8px">중도상환수수료는 제외된 참고 계산입니다.</p>
+    `,
+    onMount: ({ q, qa }) => {
+      const amtEl = q('#mPrepayAmt');
+      const loanEl = q('#mPrepayLoan');
+      const paint = () => {
+        const amt = Math.max(0, Number(amtEl.value) || 0);
+        const loan = list.find((l) => l.id === loanEl.value) || ordered[0];
+        const before = M.loanSchedule(loan);
+        const after = M.loanSchedule(loan, amt);
+        const saveInterest = before.totalInterest - after.totalInterest;
+        const saveMonths = before.months - after.months;
+        q('#mPrepayResult').innerHTML = amt <= 0 ? '<p class="muted">상환할 금액을 입력해 주세요.</p>' : `
+          <div class="grid" style="margin-top:6px">
+            <div class="tile"><div class="label">절감되는 총 이자</div><div class="value pos">${M.eokMan(saveInterest)}</div>
+              <div class="sub">${M.won(saveInterest)} (${M.eokMan(before.totalInterest)} → ${M.eokMan(after.totalInterest)})</div></div>
+            <div class="tile"><div class="label">단축되는 상환 기간</div><div class="value">${Math.floor(saveMonths / 12)}년 ${saveMonths % 12}개월</div>
+              <div class="sub">${(before.endDate || '').slice(0, 7)} → ${(after.endDate || '즉시 완납').slice(0, 7)}</div></div>
+            <div class="tile"><div class="label">상환금 대비 이자 절감률</div><div class="value">${M.pct(amt ? saveInterest / amt : 0)}</div>
+              <div class="sub">${M.eokMan(amt)} 조기 상환 효과</div></div>
+          </div>`;
+      };
+      amtEl.oninput = () => {
+        const v = Number(amtEl.value) || 0;
+        qa('[data-pp-amt]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.ppAmt) === v));
+        paint();
+      };
+      loanEl.onchange = paint;
+      qa('[data-pp-amt]').forEach((b) => {
+        b.onclick = () => {
+          amtEl.value = b.dataset.ppAmt;
+          qa('[data-pp-amt]').forEach((x) => x.classList.toggle('is-active', x === b));
+          paint();
+        };
+      });
+      paint();
+    },
+  });
+}
+
+function openLoanChartModal() {
+  const list = M.visibleLoans();
+  if (!list.length) return;
+  openBankModal({
+    title: '📉 연도별 대출 잔액 감소 곡선',
+    subtitle: '현재 금리와 월 상환 조건을 그대로 유지했을 때의 연도별 잔액 추이입니다',
+    size: 'xwide',
+    bodyHtml: `<div class="chart-box" style="height:320px"><canvas id="mChartLoan"></canvas></div>`,
+    onMount: ({ q }) => {
+      const series = list.map((l) => ({ label: l.name, sch: M.loanSchedule(l) }));
+      const maxLen = Math.max(1, ...series.map((s) => s.sch.rows.length));
+      const labels = [];
+      for (let i = 0; i < maxLen; i += 12) labels.push(series[0].sch.rows[i]?.date.slice(0, 4) || '');
+      const sets = series.map((s) => ({
+        label: s.label,
+        data: labels.map((_, i) => s.sch.rows[i * 12]?.balance ?? 0),
+      }));
+      requestAnimationFrame(() => loanChart(q('#mChartLoan'), { labels, sets }));
+    },
+  });
+}
+
+function openLoanLedgerModal({ addNew = false } = {}) {
+  let localEdit = editable() || addNew;
+  if (addNew) {
+    state.data.loans ||= [];
+    const d = today();
+    state.data.loans.push({
+      id: `loan_${Date.now().toString(36)}`, name: '새 대출', bank: '', number: '',
+      owner: state.data.users[0].id, principal: 0, balance: 0, balanceDate: d,
+      rate: 4, type: 'equal_payment', startDate: d,
+      endDate: `${Number(d.slice(0, 4)) + 30}${d.slice(4)}`,
+      monthlyPayment: 0, payAccountId: '', memo: '',
+    });
+    touch();
+    render();
+  }
+
+  openBankModal({
+    title: '📋 대출 조건 전체 원장',
+    subtitle: '등록된 모든 대출의 잔액, 금리, 상환 방식, 만기일을 확인하고 편집합니다',
+    size: 'xwide',
+    bodyHtml: `<div id="mLoanLedgerWrap"></div>`,
+    onMount: ({ q }) => {
+      const paint = () => {
+        const list = M.visibleLoans();
+        q('#mLoanLedgerWrap').innerHTML = `
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <div class="btn-row">
+              <button type="button" class="btn ${localEdit ? 'btn-primary' : ''}" id="mllToggle">${localEdit ? '✓ 편집 완료' : '✏️ 대출 정보 편집'}</button>
+              ${localEdit ? '<button type="button" class="btn" id="mllAdd">+ 새 대출 추가</button>' : ''}
+            </div>
+            <span class="muted">총 ${list.length}건</span>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>이름</th><th>사용자</th><th class="num">잔액</th><th class="num">금리(%)</th><th>방식</th>
+              <th class="num">월 납입</th><th>만기</th>${localEdit ? '<th></th>' : ''}</tr></thead>
+            <tbody id="mllBody"></tbody>
+          </table></div>
+        `;
+        const tbody = q('#mllBody');
+        tbody.innerHTML = list.map((l, i) => (localEdit ? `
+          <tr data-loan="${i}">
+            <td><input data-f="name" value="${esc(l.name)}" style="min-width:150px"></td>
+            <td><select data-f="owner">${state.data.users.map((u) => `<option value="${u.id}" ${u.id === l.owner ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></td>
+            <td class="num"><input data-f="balance" type="number" value="${l.balance}" style="min-width:120px;text-align:right"></td>
+            <td class="num"><input data-f="rate" type="number" step="0.01" value="${l.rate}" style="min-width:70px;text-align:right"></td>
+            <td><select data-f="type">${Object.entries(M.LOAN_TYPES).map(([k, v]) => `<option value="${k}" ${k === l.type ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+            <td class="num"><input data-f="monthlyPayment" type="number" value="${l.monthlyPayment || ''}" placeholder="자동 계산" style="min-width:110px;text-align:right"></td>
+            <td><input data-f="endDate" type="date" value="${esc(l.endDate)}"></td>
+            <td><button class="btn btn-quiet" data-f="del" type="button">✕</button></td>
+          </tr>` : `
+          <tr><td style="white-space:normal;min-width:160px"><b>${esc(l.name)}</b><div class="muted">${esc(l.bank || '')} ${esc(l.number || '')}</div></td>
+            <td>${esc(M.userName(l.owner))}</td>
+            <td class="num"><b>${M.won(l.balance)}</b></td>
+            <td class="num">${l.rate}%</td>
+            <td>${esc(M.LOAN_TYPES[l.type] || l.type)}</td>
+            <td class="num">${M.won(M.loanPayment(l))}</td>
+            <td>${esc(l.endDate || '-')}</td></tr>`)).join('');
+
+        q('#mllToggle').onclick = () => { localEdit = !localEdit; paint(); };
+        if (q('#mllAdd')) {
+          q('#mllAdd').onclick = () => {
+            state.data.loans ||= [];
+            const d = today();
+            state.data.loans.push({
+              id: `loan_${Date.now().toString(36)}`, name: '새 대출', bank: '', number: '',
+              owner: state.data.users[0].id, principal: 0, balance: 0, balanceDate: d,
+              rate: 4, type: 'equal_payment', startDate: d,
+              endDate: `${Number(d.slice(0, 4)) + 30}${d.slice(4)}`,
+              monthlyPayment: 0, payAccountId: '', memo: '',
+            });
+            touch(); render(); paint();
+          };
+        }
+        if (!localEdit) return;
+        tbody.querySelectorAll('[data-loan]').forEach((tr) => {
+          const l = list[Number(tr.dataset.loan)];
+          tr.querySelectorAll('[data-f]').forEach((el) => {
+            const f = el.dataset.f;
+            if (f === 'del') {
+              el.onclick = () => {
+                if (!confirm(`'${l.name}' 대출을 삭제할까요?`)) return;
+                state.data.loans.splice(state.data.loans.indexOf(l), 1);
+                touch(); render(); paint();
+              };
+            } else {
+              el.onchange = () => {
+                l[f] = el.type === 'number' ? Number(el.value) : el.value;
+                if (f === 'balance') l.balanceDate = today();
+                touch(); render(); paint();
+              };
+            }
+          });
+        });
+      };
+      paint();
+    },
+  });
+}
+
+function openLoanPaidModal() {
+  const paid = M.visibleTx()
+    .filter((t) => t.categoryId === 'loan_interest')
+    .sort((a, b) => b.date.localeCompare(a.date));
+  openBankModal({
+    title: '🧾 통장 대출원리금 출금 기록',
+    subtitle: `통장에서 자동이체된 대출 상환 내역 총 ${paid.length}건입니다`,
+    size: 'wide',
+    bodyHtml: paid.length
+      ? `<div class="table-wrap" style="max-height:55vh;overflow:auto"><table>
+          <thead><tr><th>날짜</th><th>사용자</th><th>적요</th><th class="num">출금액</th></tr></thead>
+          <tbody>${paid.slice(0, 60).map((t) => `<tr>
+            <td>${esc(t.date)}</td>
+            <td>${esc(M.userName(t.owner))}</td>
+            <td>${esc(t.merchant)}${t.memo ? ` <span class="chip">${esc(t.memo)}</span>` : ''}</td>
+            <td class="num"><b>${M.won(-t.amount)}</b></td>
+          </tr>`).join('')}</tbody>
+        </table></div>`
+      : '<p class="muted">대출 원리금으로 분류된 통장 내역이 아직 없습니다.</p>',
+  });
 }
 
 function mountLoan() {
-  document.querySelectorAll('[data-goto-gift]').forEach((b) => {
-    b.onclick = () => { state.ui.view = 'gift'; saveUI(); render(); window.scrollTo(0, 0); };
-  });
-  const list = M.visibleLoans();
-  const addBtn = document.getElementById('addLoan');
-  if (addBtn) {
-    addBtn.onclick = () => {
-      state.data.loans ||= [];
-      const d = today();
-      state.data.loans.push({
-        id: `loan_${Date.now().toString(36)}`, name: '새 대출', bank: '', number: '',
-        owner: state.data.users[0].id, principal: 0, balance: 0, balanceDate: d,
-        rate: 4, type: 'equal_payment', startDate: d,
-        endDate: `${Number(d.slice(0, 4)) + 30}${d.slice(4)}`,
-        monthlyPayment: 0, payAccountId: '', memo: '',
-      });
-      touch(); render();
-    };
+  const topPp = document.getElementById('btnTopPrepay');
+  if (topPp) topPp.onclick = () => openPrepayModal('');
+
+  const emptyAdd = document.getElementById('btnEmptyAddLoan');
+  if (emptyAdd) {
+    emptyAdd.onclick = () => openLoanLedgerModal({ addNew: true });
+    return;
   }
-  if (!list.length) return;
 
-  const series = list.map((l) => ({ label: l.name, sch: M.loanSchedule(l) }));
-  const maxLen = Math.max(1, ...series.map((s) => s.sch.rows.length));
-  const labels = [];
-  for (let i = 0; i < maxLen; i += 12) labels.push(series[0].sch.rows[i]?.date.slice(0, 4) || '');
-  const sets = series.map((s) => ({
-    label: s.label,
-    data: labels.map((_, i) => s.sch.rows[i * 12]?.balance ?? 0),
-  }));
-  loanChart(document.getElementById('chartLoan'), { labels, sets });
+  document.querySelectorAll('[data-goto-gift]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      state.ui.view = 'gift';
+      saveUI();
+      render();
+      window.scrollTo(0, 0);
+    };
+  });
 
-  const drawLoans = () => {
-    const ed = editable();
-    document.getElementById('loanBody').innerHTML = list.map((l, i) => (ed ? `
-      <tr data-loan="${i}">
-        <td><input data-f="name" value="${esc(l.name)}" style="min-width:150px"></td>
-        <td><select data-f="owner">${state.data.users.map((u) => `<option value="${u.id}" ${u.id === l.owner ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></td>
-        <td class="num"><input data-f="balance" type="number" value="${l.balance}" style="min-width:120px;text-align:right"></td>
-        <td class="num"><input data-f="rate" type="number" step="0.01" value="${l.rate}" style="min-width:70px;text-align:right"></td>
-        <td><select data-f="type">${Object.entries(M.LOAN_TYPES).map(([k, v]) => `<option value="${k}" ${k === l.type ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-        <td class="num"><input data-f="monthlyPayment" type="number" value="${l.monthlyPayment || ''}" placeholder="자동 계산" style="min-width:110px;text-align:right"></td>
-        <td><input data-f="endDate" type="date" value="${esc(l.endDate)}"></td>
-        <td><button class="btn btn-quiet" data-f="del">✕</button></td>
-      </tr>` : `
-      <tr><td style="white-space:normal;min-width:160px"><b>${esc(l.name)}</b><div class="muted">${esc(l.bank || '')} ${esc(l.number || '')}</div></td>
-        <td>${esc(M.userName(l.owner))}</td>
-        <td class="num"><b>${M.won(l.balance)}</b></td>
-        <td class="num">${l.rate}%</td>
-        <td>${esc(M.LOAN_TYPES[l.type] || l.type)}</td>
-        <td class="num">${M.won(M.loanPayment(l))}</td>
-        <td>${esc(l.endDate || '-')}</td></tr>`)).join('');
-    if (ed) {
-      document.querySelectorAll('[data-loan]').forEach((tr) => {
-        const l = list[Number(tr.dataset.loan)];
-        tr.querySelectorAll('[data-f]').forEach((el) => {
-          const f = el.dataset.f;
-          if (f === 'del') {
-            el.onclick = () => {
-              if (!confirm(`'${l.name}' 대출을 삭제할까요?`)) return;
-              state.data.loans.splice(state.data.loans.indexOf(l), 1);
-              touch(); render();
-            };
-          } else {
-            el.onchange = () => {
-              l[f] = el.type === 'number' ? Number(el.value) : el.value;
-              if (f === 'balance') l.balanceDate = today();
-              touch(); render();
-            };
-          }
-        });
-      });
-    }
-  };
-  drawLoans();
+  const list = M.visibleLoans();
+  document.querySelectorAll('[data-open-loan]').forEach((card) => {
+    card.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      openLoanDetailModal(list[Number(card.dataset.openLoan)]);
+    };
+    card.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.target.closest('button')) openLoanDetailModal(list[Number(card.dataset.openLoan)]);
+    };
+  });
 
-  const calcPrepay = () => {
-    const amt = Number(document.getElementById('prepayAmt').value) || 0;
-    const loan = list.find((l) => l.id === document.getElementById('prepayLoan').value) || list[0];
-    const before = M.loanSchedule(loan);
-    const after = M.loanSchedule(loan, amt);
-    const saveInterest = before.totalInterest - after.totalInterest;
-    const saveMonths = before.months - after.months;
-    document.getElementById('prepayResult').innerHTML = amt <= 0 ? '' : `
-      <div class="grid" style="margin-top:8px">
-        <div class="tile"><div class="label">절감되는 총 이자</div><div class="value pos">${M.won(saveInterest)}</div>
-          <div class="sub">${M.manwon(before.totalInterest)}원 → ${M.manwon(after.totalInterest)}원</div></div>
-        <div class="tile"><div class="label">단축되는 상환 기간</div><div class="value">${Math.floor(saveMonths / 12)}년 ${saveMonths % 12}개월</div>
-          <div class="sub">${(before.endDate || '').slice(0, 7)} → ${(after.endDate || '').slice(0, 7)}</div></div>
-        <div class="tile"><div class="label">상환금 대비 절감률</div><div class="value">${M.pct(amt ? saveInterest / amt : 0)}</div>
-          <div class="sub">${M.manwon(amt)}원 상환 효과</div></div>
-      </div>`;
-  };
-  document.getElementById('prepayAmt').addEventListener('input', calcPrepay);
-  document.getElementById('prepayLoan').addEventListener('change', calcPrepay);
-  calcPrepay();
-
-  const paid = M.visibleTx()
-    .filter((t) => t.categoryId === 'loan_interest')
-    .sort((a, b) => b.date.localeCompare(a.date))
-    .slice(0, 12);
-  document.getElementById('loanPaid').innerHTML = paid.length
-    ? `<div class="table-wrap"><table><thead><tr><th>날짜</th><th>적요</th><th class="num">출금액</th></tr></thead>
-       <tbody>${paid.map((t) => `<tr><td>${t.date}</td><td>${esc(t.merchant)}</td><td class="num">${M.won(-t.amount)}</td></tr>`).join('')}</tbody></table></div>`
-    : '<p class="muted">대출 원리금으로 분류된 통장 내역이 아직 없습니다.</p>';
+  const mPp = document.getElementById('menuLoanPrepay');
+  if (mPp) mPp.onclick = () => openPrepayModal('');
+  const mCh = document.getElementById('menuLoanChart');
+  if (mCh) mCh.onclick = () => openLoanChartModal();
+  const mLd = document.getElementById('menuLoanLedger');
+  if (mLd) mLd.onclick = () => openLoanLedgerModal();
+  const qLd = document.getElementById('btnQuickLoanLedger');
+  if (qLd) qLd.onclick = () => openLoanLedgerModal();
+  const mPd = document.getElementById('menuLoanPaid');
+  if (mPd) mPd.onclick = () => openLoanPaidModal();
 }
 
 function insuranceViewHtml() {
   const s = M.insuranceSummary();
   const notes = state.data.insuranceNotes || {};
   const saving = myOtherAssets().filter((o) => otherKind(o.a.name) === '보험');
-  const ed = editable();
+  const savingSum = saving.reduce((t, o) => t + o.value, 0);
   const ym = (m) => `${Number(m.slice(5))}월`;
-  const pays = (g) => (g.lastPays.length > 1 && g.lastPays.length <= 4
-    ? `<div class="muted" style="white-space:normal;max-width:105px;margin-left:auto">${g.lastPays.map((a) => a.toLocaleString('ko-KR')).join(' + ')}</div>` : '');
-  const row = (g) => `<tr>
-      <td><b>${esc(g.insurer)}</b>${g.regular ? ' <span class="badge badge-good">월납</span>' : ' <span class="badge badge-muted">연납·수시</span>'}<div class="muted">${esc(M.userName(g.owner))}</div></td>
-      <td class="num"><b>${M.won(g.lastTotal)}</b><div class="muted">${ym(g.lastMonth)}</div>${pays(g)}</td>
-      <td class="num">${M.won(g.total)}<div class="muted">${g.months.size}회 납입</div></td>
-      <td>${g.accounts.map((a) => esc(acctShort(a))).join(', ')}</td>
-      <td style="white-space:normal;min-width:150px">${ed
-    ? `<input data-insnote="${esc(g.key)}" value="${esc(notes[g.key] || '')}" placeholder="예: 2세대 실손·건강 종합" style="min-width:150px">`
-    : esc(notes[g.key] || '')}</td></tr>`;
+
   if (!s.groups.length) {
     return `<div class="card"><h2>보험료 결제 기록이 없습니다</h2>
       <p class="muted">소비·카드 아카이브에서 보험 결제의 카테고리를 '보험'으로 지정하면 보험사별로 자동 집계됩니다.</p></div>`;
   }
+
+  const activeGroups = s.groups.filter((g) => g.regular);
+  const inactiveGroups = s.groups.filter((g) => !g.regular);
+
+  const renderInsRow = (g) => {
+    const idx = s.groups.indexOf(g);
+    const memo = notes[g.key] || '';
+    const acctTxt = g.accounts.map((a) => acctShort(a)).filter(Boolean).join(', ');
+    const badge = g.regular
+      ? '<span class="badge badge-good">월납</span>'
+      : g.transferred
+        ? '<span class="badge badge-muted">결제수단 이관</span>'
+        : '<span class="badge badge-warn">연납·수시</span>';
+    return `<button type="button" class="bank-row" data-open-ins="${idx}">
+      <div class="bank-row-left">
+        <div class="bank-ico ${g.regular ? 'good' : 'muted'}">🛡️</div>
+        <div class="bank-title-wrap">
+          <div class="bank-title">
+            <span>${esc(g.insurer)}</span>
+            <span class="chip">${esc(M.userName(g.owner))} 결제</span>
+            ${badge}
+          </div>
+          <div class="bank-desc wrap">${memo ? esc(memo) : `${esc(acctTxt)} · 최근 12개월 ${g.months.size}회 납입 (눌러서 보장 메모 입력)`}</div>
+        </div>
+      </div>
+      <div class="bank-row-right">
+        <div>
+          <div class="bank-amt" title="${esc(M.won(g.lastTotal))}">${M.eokMan(g.lastTotal)}</div>
+          <div class="bank-amt-sub">${ym(g.lastMonth)} · ${M.won(g.lastTotal)}</div>
+        </div>
+        <span class="bank-chev">›</span>
+      </div>
+    </button>`;
+  };
+
   return `
   <div class="grid" style="margin-bottom:14px">
-    <div class="tile"><div class="label">월 고정 보험료</div><div class="value">${M.won(s.monthly)}</div>
-      <div class="sub">정기 월납 보험의 최근 달 합계</div></div>
-    <div class="tile"><div class="label">최근 12개월 총 납입액</div><div class="value">${M.won(s.total)}</div>
-      <div class="sub">${s.from.slice(2, 4)}.${s.from.slice(5)} ~ ${s.to.slice(2, 4)}.${s.to.slice(5)} (자동차·연납 포함)</div></div>
-    <div class="tile"><div class="label">가입 보험사</div><div class="value">${new Set(s.groups.map((g) => g.insurer)).size}곳</div>
-      <div class="sub">월납 ${s.groups.filter((g) => g.regular).length}건 · 연납/수시 ${s.groups.filter((g) => !g.regular).length}건</div></div>
-    ${saving.length ? `<div class="tile"><div class="label">변액·저축성 보험 적립금</div>
-      <div class="value">${M.won(saving.reduce((t, o) => t + o.value, 0))}</div>
-      <div class="sub">${saving.map((o) => esc(o.a.name)).join(', ')}</div></div>` : ''}
+    <div class="tile">
+      <div class="label">월 고정 보험료</div>
+      <div class="value" title="${esc(M.won(s.monthly))}">${M.eokMan(s.monthly)}</div>
+      <div class="sub">정확히 ${M.won(s.monthly)} (${activeGroups.length}개 묶음)</div>
+    </div>
+    <div class="tile">
+      <div class="label">최근 12개월 총 납입</div>
+      <div class="value" title="${esc(M.won(s.total))}">${M.eokMan(s.total)}</div>
+      <div class="sub">${s.from.slice(2, 4)}.${s.from.slice(5)} ~ ${s.to.slice(2, 4)}.${s.to.slice(5)} (자동차 포함)</div>
+    </div>
+    <div class="tile">
+      <div class="label">활성 월납 보험사</div>
+      <div class="value">${new Set(activeGroups.map((g) => g.insurer)).size}곳</div>
+      <div class="sub">전체 기록 ${new Set(s.groups.map((g) => g.insurer)).size}곳</div>
+    </div>
+    ${saving.length ? `<div class="tile">
+      <div class="label">변액·저축성 적립금</div>
+      <div class="value" title="${esc(M.won(savingSum))}">${M.eokMan(savingSum)}</div>
+      <div class="sub">${saving.map((o) => esc(M.shortAssetTitle(o.a.name))).join(', ')}</div>
+    </div>` : ''}
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>보험사별 포트폴리오 및 보장 메모</h2><span class="muted">최근 12개월 자동 집계</span></div>
-    <div class="table-wrap"><table class="sticky-first">
-      <thead><tr><th>보험사 · 계약자</th><th class="num">최근 납입월</th><th class="num">12개월 누적</th><th>결제 수단</th><th>보장 내용 메모</th></tr></thead>
-      <tbody>${s.groups.map(row).join('')}</tbody></table></div>
-    <p class="muted" style="margin-top:8px">${ed ? '메모 칸에 특약이나 만기 정보를 적어 두면 자동 저장됩니다.' : "보장 메모를 수정하려면 상단 '편집' 버튼을 누르세요."}</p>
+    <div class="card-head">
+      <div>
+        <h2>내 월납 보험 포트폴리오</h2>
+        <div class="muted">항목을 누르면 보장 특약·만기 메모를 수정하고 회차별 결제 내역을 확인합니다</div>
+      </div>
+    </div>
+    <div class="bank-list">${(activeGroups.length ? activeGroups : s.groups).map(renderInsRow).join('')}</div>
   </div>
 
-  <details class="card fold">
-    <summary><h2>보험료 결제 원본 아카이브</h2><span class="muted">${s.rows.length}건</span></summary>
-    <div class="table-wrap"><table>
-      <thead><tr><th>날짜</th><th>보험사</th><th>가맹점 표기</th><th>사용자</th><th>수단</th><th class="num">금액</th></tr></thead>
-      <tbody>${s.rows.map((t) => `<tr><td>${t.date.slice(5)}</td><td>${esc(t.insurer)}</td><td>${esc(t.merchant)}</td>
-        <td>${esc(M.userName(t.owner))}</td><td>${esc(acctShort(t.accountId))}</td>
-        <td class="num ${t.amount > 0 ? 'pos' : ''}">${M.won(-t.amount)}</td></tr>`).join('')}</tbody></table></div>
-  </details>`;
+  <div class="menu-grid">
+    ${inactiveGroups.length ? `
+    <button type="button" class="menu-tile" id="menuInsInactive">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🗂️</div>
+        <div>
+          <div class="menu-tile-title">자동차 연납 · 이전 결제카드 내역</div>
+          <div class="menu-tile-sub">연납 및 본보이 이관 전 납입 묶음 ${inactiveGroups.length}건</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>` : ''}
+    <button type="button" class="menu-tile" id="menuInsArchive">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🧾</div>
+        <div>
+          <div class="menu-tile-title">보험료 결제 원본 아카이브</div>
+          <div class="menu-tile-sub">최근 12개월 전체 결제 기록 ${s.rows.length}건</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+  </div>`;
 }
 
-function mountInsurance() {
-  document.querySelectorAll('[data-insnote]').forEach((el) => {
-    el.onchange = () => {
-      state.data.insuranceNotes ||= {};
-      const v = el.value.trim();
-      if (v) state.data.insuranceNotes[el.dataset.insnote] = v; else delete state.data.insuranceNotes[el.dataset.insnote];
-      touch();
-    };
+function openInsurerModal(g) {
+  if (!g) return;
+  const notes = state.data.insuranceNotes || {};
+  const acctTxt = g.accounts.map((a) => acctShort(a)).filter(Boolean).join(', ');
+  const sortedRows = [...g.rows].sort((a, b) => b.date.localeCompare(a.date));
+
+  openBankModal({
+    title: `${g.insurer} (${M.userName(g.owner)} 결제)`,
+    subtitle: `${acctTxt || '결제 수단'} · 최근 12개월 ${g.months.size}회 납입 · 누적 ${M.won(g.total)}`,
+    size: 'wide',
+    bodyHtml: `
+      <div class="grid" style="margin-bottom:12px">
+        <div class="tile">
+          <div class="label">대표 월 납입액 (${Number(g.lastMonth.slice(5))}월 기준)</div>
+          <div class="value">${M.eokMan(g.lastTotal)}</div>
+          <div class="sub">${M.won(g.lastTotal)}${g.lastPays.length > 1 ? ` (${g.lastPays.map((a) => a.toLocaleString('ko-KR')).join(' + ')})` : ''}</div>
+        </div>
+        <div class="tile">
+          <div class="label">최근 12개월 누적 납입</div>
+          <div class="value">${M.eokMan(g.total)}</div>
+          <div class="sub">${M.won(g.total)} (${g.rows.length}건)</div>
+        </div>
+      </div>
+
+      <label class="field">보장 내용 · 계약자 · 만기 메모
+        <textarea id="insMemoInput" rows="3" placeholder="예: 2세대 실손 + 건강 종합 (비갱신, 2056 만기)">${esc(notes[g.key] || '')}</textarea>
+      </label>
+      <div class="btn-row" style="margin-bottom:14px">
+        <button type="button" class="btn btn-primary" id="insMemoSave">메모 저장</button>
+      </div>
+
+      <h3 style="margin:4px 0 8px">회차별 결제 기록 (${sortedRows.length}건)</h3>
+      <div class="table-wrap" style="max-height:240px;overflow:auto"><table>
+        <thead><tr><th>날짜</th><th>가맹점 표기</th><th>결제 수단</th><th class="num">금액</th></tr></thead>
+        <tbody>${sortedRows.map((t) => `<tr>
+          <td>${esc(t.date)}</td>
+          <td>${esc(t.merchant)}</td>
+          <td>${esc(acctShort(t.accountId))}</td>
+          <td class="num"><b>${M.won(-t.amount)}</b></td>
+        </tr>`).join('')}</tbody>
+      </table></div>
+    `,
+    onMount: ({ q, close }) => {
+      q('#insMemoSave').onclick = () => {
+        state.data.insuranceNotes ||= {};
+        const v = q('#insMemoInput').value.trim();
+        if (v) state.data.insuranceNotes[g.key] = v;
+        else delete state.data.insuranceNotes[g.key];
+        touch();
+        close();
+        toast(`${g.insurer} 보장 메모를 저장했습니다.`);
+        render();
+      };
+    },
   });
 }
 
-/* ================= 4탭: 증여·차용 (독립 세무 관리 탭) ================= */
+function openInsArchiveModal({ onlyInactive = false } = {}) {
+  const s = M.insuranceSummary();
+  const notes = state.data.insuranceNotes || {};
+  if (onlyInactive) {
+    const list = s.groups.filter((g) => !g.regular);
+    openBankModal({
+      title: '🗂️ 자동차 연납 · 결제수단 이관 전 내역',
+      subtitle: '월 고정 보험료 이중 합산을 막기 위해 별도 분리된 연납 및 과거 카드 결제분입니다',
+      size: 'wide',
+      bodyHtml: `<div class="bank-list">${list.map((g) => `
+        <button type="button" class="bank-row" data-sub-ins="${esc(g.key)}">
+          <div class="bank-row-left">
+            <div class="bank-ico muted">🛡️</div>
+            <div class="bank-title-wrap">
+              <div class="bank-title">
+                <span>${esc(g.insurer)}</span>
+                <span class="chip">${esc(M.userName(g.owner))}</span>
+                <span class="badge badge-muted">${g.transferred ? '결제수단 이관' : '연납·수시'}</span>
+              </div>
+              <div class="bank-desc wrap">${esc(notes[g.key] || `${g.lastMonth} 마지막 납입 · 12개월 누적 ${M.won(g.total)}`)}</div>
+            </div>
+          </div>
+          <div class="bank-row-right">
+            <div>
+              <div class="bank-amt">${M.eokMan(g.lastTotal)}</div>
+              <div class="bank-amt-sub">누적 ${M.eokMan(g.total)}</div>
+            </div>
+            <span class="bank-chev">›</span>
+          </div>
+        </button>`).join('')}</div>`,
+      onMount: ({ qa, close }) => {
+        qa('[data-sub-ins]').forEach((b) => {
+          b.onclick = () => {
+            const hit = s.groups.find((x) => x.key === b.dataset.subIns);
+            close();
+            openInsurerModal(hit);
+          };
+        });
+      },
+    });
+    return;
+  }
+
+  openBankModal({
+    title: '🧾 보험료 결제 원본 아카이브',
+    subtitle: `최근 12개월 보험 카테고리 전체 결제 내역 ${s.rows.length}건입니다`,
+    size: 'xwide',
+    bodyHtml: `<div class="table-wrap" style="max-height:62vh;overflow:auto"><table>
+      <thead><tr><th>날짜</th><th>보험사</th><th>가맹점 표기</th><th>사용자</th><th>수단</th><th class="num">금액</th></tr></thead>
+      <tbody>${s.rows.map((t) => `<tr>
+        <td>${esc(t.date)}</td>
+        <td><b>${esc(t.insurer)}</b></td>
+        <td>${esc(t.merchant)}</td>
+        <td>${esc(M.userName(t.owner))}</td>
+        <td>${esc(acctShort(t.accountId))}</td>
+        <td class="num ${t.amount > 0 ? 'pos' : ''}"><b>${M.won(-t.amount)}</b></td>
+      </tr>`).join('')}</tbody>
+    </table></div>`,
+  });
+}
+
+function mountInsurance() {
+  const s = M.insuranceSummary();
+  const topArch = document.getElementById('btnTopInsArchive');
+  if (topArch) topArch.onclick = () => openInsArchiveModal();
+
+  document.querySelectorAll('[data-open-ins]').forEach((btn) => {
+    btn.onclick = () => openInsurerModal(s.groups[Number(btn.dataset.openIns)]);
+  });
+  const mInact = document.getElementById('menuInsInactive');
+  if (mInact) mInact.onclick = () => openInsArchiveModal({ onlyInactive: true });
+  const mArch = document.getElementById('menuInsArchive');
+  if (mArch) mArch.onclick = () => openInsArchiveModal();
+}
+
+/* ================= 4탭: 증여·차용 (프라이빗 뱅킹형 세무 요약 · 팝업 원장) ================= */
 const nowStamp = () => new Date().toISOString().slice(0, 19);
 let giftChecks = [];
 const GIFT_FIELDS = [
@@ -2291,13 +3500,11 @@ function applyGiftReturn(rec, r) {
 export function giftView() {
   const who = state.ui.user || 'all';
   const st = M.giftStatus(who);
-  const ed = editable();
   const uname = (id) => M.userName(id);
-  const groupName = (o) => `<b>${esc(uname(o.receiver))}</b> ← ${esc(o.givers.join('·'))}${o.key.endsWith('|부모') && o.givers.length ? ' <span class="muted">(직계 합산)</span>' : ''}`;
   const pctText = (r) => `${Math.round(r * 100)}%`;
-  const room = (o) => (o.bracket.room == null ? '-' : M.won(o.bracket.room));
-  const dedCell = (used, limit) => (used >= limit ? '<span class="badge badge-bad">전액 소진</span>'
-    : `<b>${M.manwon(limit - used)}원 남음</b> <span class="muted">(${M.manwon(used)}원 사용)</span>`);
+  const dedBadge = (label, used, limit) => (used >= limit
+    ? `<span class="chip">${esc(label)} <b class="neg">소진</b></span>`
+    : `<span class="chip">${esc(label)} <b class="pos">${M.eokMan(limit - used)} 남음</b></span>`);
 
   const rows = M.giftList().filter((g) => who === 'all' || g.receiver === who);
   const givers = [...new Set(rows.map((g) => g.giver))];
@@ -2312,16 +3519,8 @@ export function giftView() {
   const byRecv = [...new Set(shown.map((g) => g.receiver))].map((id) => ({ id, ...sum(shown.filter((g) => g.receiver === id)) }));
   const groups = st.groups.filter((o) => giver === 'all' || o.givers.includes(giver));
   const relOf = (name) => [...new Set(rows.filter((g) => g.giver === name).map((g) => g.relation))].join('·');
-
   const todayIso = today();
-  const dropCell = (g) => {
-    const d = M.giftDropDate(g);
-    const left = Math.round((new Date(d) - new Date(todayIso)) / 86400000);
-    return `<td style="white-space:nowrap">${esc(d.replace(/-/g, '.'))}${left < 0 ? ' <span class="badge badge-good">합산 제외됨</span>'
-      : left <= 365 ? ` <span class="badge badge-warn">D-${left}</span>` : ''}</td>`;
-  };
 
-  // 가족 차용 사후관리 카드 (최상단 전면 배치)
   const fl = M.familyLoans().filter((l) => who === 'all' || l.owner === who);
   const dday = (n) => (n == null ? '' : n >= 0 ? `D-${n}` : `${-n}일 경과`);
   const ymd = (d) => (d ? esc(d.replace(/-/g, '.')) : '-');
@@ -2332,286 +3531,492 @@ export function giftView() {
         <h2>가족 차용 세무 사후관리</h2>
         <div class="muted">법정 적정이자율(4.6%) 기준 연간 이자 이익 1,000만원 미만 비과세 한도 및 만기·갱신 관리</div>
       </div>
-      ${ed ? '<button class="btn" id="addFamLoan">+ 가족 차용 추가</button>' : '<span class="badge badge-good">자료/증여증빙자료 폴더 연동</span>'}
+      <div class="btn-row">
+        <button type="button" class="btn" id="btnManageFamLoan" style="font-size:12.5px;padding:6px 11px">차용 조건 편집 · 추가</button>
+      </div>
     </div>
-    ${fl.length ? (!ed ? `<div class="fund-grid">${fl.map((l) => {
-    const info = M.familyLoanInfo(l);
-    const ratio = Math.min(100, Math.round((info.benefit / M.GIFT_RULES.loanFree) * 100));
-    return `<div class="fund-card">
-        <div class="fund-top">
-          <div>
-            <div class="fund-name">${esc(uname(l.owner))} ← ${esc(l.lender || '-')} (${esc(l.lenderRelation || '')})</div>
-            <div class="fund-acct">약정일 ${ymd(l.startDate)} ~ 만기 ${ymd(l.endDate)} · 확정일자 ${ymd(l.confirmedDate)}</div>
+    ${fl.length ? `<div class="fund-grid">${fl.map((l) => {
+      const info = M.familyLoanInfo(l);
+      const ratio = Math.min(100, Math.round((info.benefit / M.GIFT_RULES.loanFree) * 100));
+      return `<div class="fund-card tap" data-open-famloan style="cursor:pointer" role="button" tabindex="0">
+        <div>
+          <div class="fund-top">
+            <div>
+              <div class="fund-name">${esc(uname(l.owner))} ← ${esc(l.lender || '-')} (${esc(l.lenderRelation || '')})</div>
+              <div class="muted" style="font-size:12px;margin-top:2px">약정 ${ymd(l.startDate)} ~ ${ymd(l.endDate)} · 확정일자 ${ymd(l.confirmedDate)}</div>
+            </div>
+            <span class="badge ${info.taxable ? 'badge-bad' : 'badge-good'}">${info.taxable ? '과세 주의' : '증여의제 비대상'}</span>
           </div>
-          <span class="badge ${info.taxable ? 'badge-bad' : 'badge-good'}">${info.taxable ? '과세 주의' : '증여의제 비대상'}</span>
+          <div class="fund-val-big" style="margin-top:8px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)} <span class="muted" style="font-size:13px;font-weight:650">(이율 ${Number(l.rate) || 0}%)</span></div>
+          <div class="fund-sub-line">
+            <span>연 무이자 이익 <b>${M.eokMan(info.benefit)}</b> / 비과세 상한 1,000만원 (${ratio}%)</span>
+          </div>
         </div>
-        <div class="fund-val">${M.won(l.balance)} <span class="muted" style="font-size:13px;font-weight:600">(약정이율 ${Number(l.rate) || 0}%)</span></div>
-        <div class="fund-meta">
-          <span>연간 무이자 이익 <b>${M.won(info.benefit)}</b> / 비과세 상한 1,000만원 (${ratio}%)</span>
-          ${l.renewPlan ? `<span class="badge badge-warn">갱신 ${ymd(l.renewPlan)} (${dday(info.toRenew)})</span>` : `<span class="badge">만기 ${dday(info.toEnd)}</span>`}
+        <div>
+          <div class="mini-bar" style="margin-top:8px"><i style="width:${ratio}%;background:${info.taxable ? 'var(--bad)' : 'var(--good)'}"></i></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:7px;font-size:12px;gap:6px;flex-wrap:wrap">
+            <span class="muted">${esc(l.memo || '증빙자료 폴더 보관됨')}</span>
+            ${l.renewPlan ? `<span class="badge badge-warn">갱신 ${ymd(l.renewPlan)} (${dday(info.toRenew)})</span>` : `<span class="badge">만기 ${dday(info.toEnd)}</span>`}
+          </div>
         </div>
-        <div class="mini-bar"><i style="width:${ratio}%;background:${info.taxable ? 'var(--bad)' : 'var(--good)'}"></i></div>
-        ${l.memo ? `<div class="muted" style="margin-top:2px">${esc(l.memo)}</div>` : ''}
       </div>`;
-  }).join('')}</div>` : `<div class="table-wrap"><table>
-      <thead><tr><th>차용인 ← 대여인</th><th class="num">차용 잔액</th><th class="num">이율(%)</th><th>대여일 ~ 만기일</th>
-        <th>확정일자</th><th>갱신 예정일</th><th class="num">연간 이자혜택</th><th>메모</th></tr></thead>
-      <tbody>${fl.map((l) => {
-    const info = M.familyLoanInfo(l);
-    const i = state.data.loans.indexOf(l);
-    return `<tr data-famloan="${i}">
-        <td>${esc(uname(l.owner))} ← <input data-f="lender" value="${esc(l.lender || '')}" placeholder="이름" style="width:80px">
-          <select data-f="lenderRelation">${M.GIFT_RELATIONS.map((r) => `<option ${r === l.lenderRelation ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
-        <td class="num"><input data-f="balance" data-num type="number" value="${l.balance || 0}" style="min-width:120px;text-align:right"></td>
-        <td class="num"><input data-f="rate" data-num type="number" step="0.01" value="${l.rate || 0}" style="width:70px;text-align:right"></td>
-        <td><input data-f="startDate" type="date" value="${esc(l.startDate || '')}"> ~ <input data-f="endDate" type="date" value="${esc(l.endDate || '')}"></td>
-        <td><input data-f="confirmedDate" type="date" value="${esc(l.confirmedDate || '')}"></td>
-        <td><input data-f="renewPlan" type="date" value="${esc(l.renewPlan || '')}"></td>
-        <td class="num">${M.won(info.benefit)}</td>
-        <td><input data-f="memo" value="${esc(l.memo || '')}" style="min-width:160px"></td></tr>`;
-  }).join('')}</tbody></table></div>`)
-    : '<p class="muted">현재 유지 중인 가족 차용 내역이 없습니다.</p>'}
-    <p class="muted" style="margin-top:8px">무이자 한도(약 2억 1,739만원) 이내라도 만기 시 단순 연장만 반복하면 증여로 추정될 수 있으므로, 일부 원금 상환 이체 기록을 남기고 갱신 계약서에도 확정일자를 다시 받아 보관해 두세요.</p>
+    }).join('')}</div>` : '<p class="muted">현재 유지 중인 가족 차용 내역이 없습니다.</p>'}
   </div>`;
 
+  const groupCardsHtml = groups.map((o, idx) => {
+    const cap = o.bracket.upto === Infinity ? o.base : o.bracket.upto;
+    const pctUsed = cap > 0 ? Math.min(100, Math.round((o.base / cap) * 100)) : 0;
+    const isDirect = o.key.endsWith('|부모');
+    return `<div class="fund-card tap" data-open-giftgrp="${idx}" style="cursor:pointer" role="button" tabindex="0">
+      <div>
+        <div class="fund-top">
+          <div>
+            <div class="fund-name">${esc(uname(o.receiver))} ← ${esc(o.givers.join('·'))}</div>
+            <div class="muted" style="font-size:12px;margin-top:2px">${isDirect ? '직계존속 부·모 합산' : `${esc(o.relation)} 별도 합산`} · 신고 ${o.items.length}건</div>
+          </div>
+          <span class="badge badge-good">${pctText(o.bracket.rate)} 세율 구간</span>
+        </div>
+        <div style="margin-top:8px">
+          <div class="muted" style="font-size:11.5px;font-weight:650">${pctText(o.bracket.rate)} 구간 잔여 한도</div>
+          <div class="fund-val-big pos" title="${esc(o.bracket.room == null ? '-' : M.won(o.bracket.room))}">${o.bracket.room == null ? '상한 없음' : M.eokMan(o.bracket.room)}</div>
+        </div>
+        <div class="fund-sub-line">
+          <span>10년 합산 <b>${M.eokMan(o.window)}</b></span>
+          <span>· 과세표준 ${M.eokMan(o.base)}</span>
+        </div>
+      </div>
+      <div>
+        <div class="mini-bar" style="margin-top:8px"><i style="width:${pctUsed}%"></i></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:11.5px" class="muted">
+          <span>${o.nextDrop ? `최초 합산제외 ${esc(o.nextDrop.date.replace(/-/g, '.'))} (${M.eokMan(o.nextDrop.amount)})` : '10년 내 합산 제외 예정 없음'}</span>
+          <span style="color:var(--brand);font-weight:700">내역 ›</span>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
   return `
-  ${st.count ? `<div class="filters">
-    <label class="field" style="max-width:220px">증여자 필터
-      <select id="giftGiver"><option value="all">전체 증여자</option>
+  <div class="subnav-bar" style="margin-bottom:12px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      ${st.count ? `<select id="giftGiver" aria-label="증여자 필터" style="width:auto;margin:0;padding:6px 10px;font-size:13px;font-weight:650">
+        <option value="all">전체 증여자 (${rows.length}건)</option>
         ${givers.map((n) => `<option value="${esc(n)}" ${n === giver ? 'selected' : ''}>${esc(n)} (${esc(relOf(n))})</option>`).join('')}
-      </select></label>
-    <div class="muted" style="flex:2 1 260px">수증자 필터는 상단 사용자 스위치로 전환합니다. 세무조사 제출용 원자료는 드라이브 <b>자료/증여증빙자료</b> 폴더에 정리되어 있습니다.</div>
+      </select>` : ''}
+      <span class="chip">자료/증여증빙자료 원본 보관됨</span>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-primary" id="btnTopGiftSim" style="font-size:12.5px;padding:6px 12px">🧮 증여세 계산기</button>
+      <button type="button" class="btn" id="btnTopGiftLedger" style="font-size:12.5px;padding:6px 12px">📜 신고 원장 (${shown.length})</button>
+    </div>
   </div>
 
+  ${st.count ? `
   <div class="grid" style="margin-bottom:14px">
-    <div class="tile"><div class="label">신고 증여재산 합계${giver === 'all' ? '' : ` · ${esc(giver)}`}</div><div class="value">${M.won(tot.total)}</div>
-      <div class="sub">총 ${tot.count}건 신고 완료</div></div>
-    <div class="tile"><div class="label">납부 증여세 합계</div><div class="value">${M.won(tot.paid)}</div>
-      <div class="sub">평균 실효세율 ${M.pct(tot.rate)}</div></div>
-    ${byRecv.length > 1 ? byRecv.map((r) => `<div class="tile"><div class="label">${esc(uname(r.id))} 누적 수증</div>
-      <div class="value">${M.won(r.total)}</div><div class="sub">세액 ${M.won(r.paid)} (${r.count}건 · ${M.pct(r.rate)})</div></div>`).join('') : ''}
+    <div class="tile">
+      <div class="label">신고 증여재산 합계${giver === 'all' ? '' : ` · ${esc(giver)}`}</div>
+      <div class="value" title="${esc(M.won(tot.total))}">${M.eokMan(tot.total)}</div>
+      <div class="sub">${M.won(tot.total)} (${tot.count}건)</div>
+    </div>
+    <div class="tile">
+      <div class="label">납부 증여세 합계</div>
+      <div class="value" title="${esc(M.won(tot.paid))}">${M.eokMan(tot.paid)}</div>
+      <div class="sub">${M.won(tot.paid)} · 평균 실효세율 ${M.pct(tot.rate)}</div>
+    </div>
+    ${byRecv.length > 1 ? byRecv.map((r) => `<div class="tile">
+      <div class="label">${esc(uname(r.id))} 누적 수증</div>
+      <div class="value" title="${esc(M.won(r.total))}">${M.eokMan(r.total)}</div>
+      <div class="sub">세액 ${M.eokMan(r.paid)} (${r.count}건 · ${M.pct(r.rate)})</div>
+    </div>`).join('') : ''}
   </div>` : `<div class="card"><h2>등록된 증여 신고 내역이 없습니다</h2>
-    <p class="muted">편집 모드에서 직접 추가하거나 증여 JSON·신고서 PDF를 불러올 수 있습니다.</p></div>`}
+    <p class="muted">아래 신고 원장·PDF 대조 메뉴에서 국세청 신고서 PDF나 증여 JSON을 불러올 수 있습니다.</p></div>`}
 
   ${famLoanSpotlight}
 
-  ${st.count ? `<div class="card">
-    <div class="card-head"><h2>증여자 그룹별 10년 합산 및 20% 세율 구간 잔여 한도</h2><span class="muted">${todayIso} 기준</span></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>수증자 ← 증여자 그룹</th><th class="num">10년 합산액</th><th class="num">현재 과세표준</th>
-        <th class="num">세율</th><th class="num">구간 잔여 한도</th><th class="num">기납부세액</th><th>최초 합산 제외일</th></tr></thead>
-      <tbody>${groups.map((o) => {
-    const cap = o.bracket.upto === Infinity ? o.base : o.bracket.upto;
-    const pctUsed = cap > 0 ? Math.min(100, Math.round((o.base / cap) * 100)) : 0;
-    return `<tr>
-        <td style="white-space:normal;min-width:118px">${groupName(o)}${o.estimated ? ' <span class="badge">예상 포함</span>' : ''}
-          <div class="mini-bar" style="margin-top:5px"><i style="width:${pctUsed}%"></i></div></td>
-        <td class="num">${M.won(o.window)}</td>
-        <td class="num">${M.won(o.base)}</td>
-        <td class="num"><span class="badge badge-muted">${pctText(o.bracket.rate)}</span></td>
-        <td class="num"><b class="pos">${room(o)}</b></td>
-        <td class="num">${M.won(o.prevTax)}</td>
-        <td style="line-height:1.3">${o.nextDrop ? `${esc(o.nextDrop.date.replace(/-/g, '.'))}<div class="muted">${M.manwon(o.nextDrop.amount)}원 제외</div>` : '-'}</td></tr>
-        ${o.changedWindow ? `<tr><td colspan="7" class="muted" style="white-space:normal">↳ 마지막 신고 이후 10년이 경과해 합산 제외된 내역이 있습니다. 추가 증여 시 세무사 재검산을 권장합니다.</td></tr>` : ''}`;
-  }).join('')}
-      </tbody></table></div>
-    <p class="muted" style="margin-top:8px">20% 세율 구간(과세표준 5억원 이하) 안에서 추가 증여 시 기한 내 신고세액공제(3%) 반영 실효세율은 19.4%입니다.</p>
-  </div>
-
+  ${st.count ? `
   <div class="card">
-    <div class="card-head"><h2>수증자별 증여재산공제 사용 현황</h2><span class="muted">직계·기타친족 10년 합산 · 혼인·출산 평생 통합</span></div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>수증자</th><th>직계존속 (10년 5천만)</th><th>혼인·출산 (평생 1억)</th><th>기타친족 (10년 1천만)</th></tr></thead>
-      <tbody>${st.receivers.map((r) => `<tr><td><b>${esc(uname(r.id))}</b></td>
-        <td>${dedCell(r.direct, M.GIFT_RULES.limits.direct)}</td>
-        <td>${dedCell(r.birth, M.GIFT_RULES.limits.birth)}</td>
-        <td>${dedCell(r.other, M.GIFT_RULES.limits.other)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card-head">
+      <div>
+        <h2>증여자 그룹별 10년 합산 · 세율 구간 잔여 한도</h2>
+        <div class="muted">${todayIso} 기준 · 20% 구간 내 추가 수증 시 신고세액공제(3%) 반영 실효세율은 19.4%입니다 · 카드를 누르면 신고 이력을 봅니다</div>
+      </div>
+    </div>
+    <div class="fund-grid">${groupCardsHtml}</div>
+    <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px">
+      ${st.receivers.map((r) => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+        <b style="min-width:52px">${esc(uname(r.id))} 공제</b>
+        ${dedBadge('직계 5천만', r.direct, M.GIFT_RULES.limits.direct)}
+        ${dedBadge('혼인·출산 1억', r.birth, M.GIFT_RULES.limits.birth)}
+        ${dedBadge('기타친족 1천만', r.other, M.GIFT_RULES.limits.other)}
+      </div>`).join('')}
+    </div>
   </div>` : ''}
 
-  ${ed ? `<div class="card" id="giftAdd">
-    <div class="card-head"><h2>+ 신규 증여 예상 시뮬레이션 추가</h2><span class="muted">예상치로 추가 후 실제 신고서 수치로 확정</span></div>
-    <div class="row-2">
-      <label class="field">증여일<input type="date" id="gDate" value="${today()}"></label>
-      <label class="field">수증자<select id="gRecv">${state.data.users.map((u) => `<option value="${u.id}" ${u.id === who ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
-      <label class="field">증여자 성명<input id="gGiver" placeholder="이름"></label>
-      <label class="field">관계 (수증자 기준)<select id="gRel">${M.GIFT_RELATIONS.map((r) => `<option>${r}</option>`).join('')}</select></label>
-      <label class="field">증여재산 유형<input id="gType" value="현금"></label>
-      <label class="field">증여재산가액 (원)<input id="gAmt" type="number" inputmode="numeric" placeholder="예: 100000000"></label>
-    </div>
-    <div class="notice" id="gEst" style="margin-top:10px">금액을 입력하면 예상 증여세가 자동 계산됩니다.</div>
-    <div class="btn-row" style="margin-top:10px"><button class="btn btn-primary" id="gSave">예상 내역으로 추가</button></div>
-  </div>` : ''}
+  <div class="menu-grid">
+    <button type="button" class="menu-tile" id="menuGiftSim">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">🧮</div>
+        <div>
+          <div class="menu-tile-title">신규 증여 예상 세액 시뮬레이터</div>
+          <div class="menu-tile-sub">10년 합산·기납부세액 반영 예상 증여세 계산</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+    <button type="button" class="menu-tile" id="menuGiftLedger">
+      <div class="menu-tile-left">
+        <div class="menu-tile-ico">📜</div>
+        <div>
+          <div class="menu-tile-title">국세청 신고 확정 원장 (${shown.length}건)</div>
+          <div class="menu-tile-sub">1원 단위 신고 원장 · 홈택스 신고서 PDF 대조</div>
+        </div>
+      </div>
+      <span class="bank-chev">›</span>
+    </button>
+  </div>`;
+}
 
-  <details class="card fold" id="giftFold" ${state.ui.giftsOpen === false ? '' : 'open'}>
-    <summary><h2>국세청 신고서 기준 확정 원장</h2><span class="muted">${shown.length}건</span></summary>
-    <div class="btn-row" style="margin-bottom:10px">
-      <label class="btn">신고서 PDF 대조<input type="file" id="giftPdf" accept=".pdf,application/pdf" multiple hidden></label>
-      <label class="btn btn-quiet">증여 JSON 불러오기<input type="file" id="giftFile" accept=".json,application/json" hidden></label>
-    </div>
-    <div id="giftCheck">${renderGiftChecks()}</div>
-    ${ed ? '' : lockNote('증여 원장')}
-    <div class="table-wrap"><table>
-      <thead><tr><th>증여일</th><th>10년 합산 제외</th><th>수증자</th><th>증여자</th><th>재산유형</th><th class="num">증여재산가액</th>
-        <th class="num">과세표준</th><th class="num">산출세액</th><th class="num">자진납부세액</th><th>구분</th><th>관리번호·비고</th>${ed ? '<th></th>' : ''}</tr></thead>
-      <tbody>${shown.map((g) => (ed ? `<tr data-gift="${esc(g.id)}">
-        <td><input data-f="date" type="date" value="${esc(g.date)}"></td>
-        ${dropCell(g)}
-        <td>${esc(uname(g.receiver))}</td>
-        <td><input data-f="giver" value="${esc(g.giver)}" style="min-width:80px">
-          <select data-f="relation">${M.GIFT_RELATIONS.map((r) => `<option ${r === g.relation ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
-        <td><input data-f="type" value="${esc(g.type || '')}" style="min-width:110px"></td>
-        <td class="num"><input data-f="amount" data-num type="number" value="${g.amount || 0}" style="min-width:120px;text-align:right"></td>
-        <td class="num"><input data-f="base" data-num type="number" value="${g.base || 0}" style="min-width:120px;text-align:right"></td>
-        <td class="num"><input data-f="calcTax" data-num type="number" value="${g.calcTax || 0}" style="min-width:110px;text-align:right"></td>
-        <td class="num"><input data-f="paid" data-num type="number" value="${g.paid || 0}" style="min-width:110px;text-align:right"></td>
-        <td><select data-f="status"><option ${g.status === '신고' ? 'selected' : ''}>신고</option><option ${g.status === '예상' ? 'selected' : ''}>예상</option></select></td>
-        <td><input data-f="note" value="${esc(g.note || '')}" style="min-width:160px"></td>
-        <td><button class="btn btn-quiet" data-f="del">✕</button></td></tr>`
-    : `<tr><td>${esc(g.date.replace(/-/g, '.'))}</td>${dropCell(g)}<td>${esc(uname(g.receiver))}</td>
-        <td><b>${esc(g.giver)}</b> <span class="muted">(${esc(g.relation)})</span></td><td style="white-space:normal">${esc(g.type || '')}</td>
-        <td class="num"><b>${M.won(g.amount)}</b></td><td class="num">${M.won(g.base)}</td><td class="num">${M.won(g.calcTax)}</td>
-        <td class="num"><b>${M.won(g.paid)}</b></td>
-        <td>${g.status === '예상' ? '<span class="badge badge-warn">예상</span>' : '<span class="badge badge-good">신고</span>'}</td>
-        <td style="white-space:normal;min-width:170px"><span class="muted">${esc(g.note || '')}</span></td></tr>`)).join('')}
-      </tbody></table></div>
-  </details>`;
+function openFamilyLoanModal() {
+  const who = state.ui.user || 'all';
+  const uname = (id) => M.userName(id);
+  openBankModal({
+    title: '가족 차용 조건 관리',
+    subtitle: '무이자 한도(약 2억 1,739만원) 이내라도 만기 갱신 시 일부 원금 상환 기록과 확정일자를 함께 남기세요',
+    size: 'xwide',
+    bodyHtml: `<div id="mFamLoanWrap"></div>`,
+    onMount: ({ q }) => {
+      const paint = () => {
+        const fl = M.familyLoans().filter((l) => who === 'all' || l.owner === who);
+        q('#mFamLoanWrap').innerHTML = `
+          <div class="btn-row" style="margin-bottom:10px">
+            <button type="button" class="btn btn-primary" id="mAddFamLoan">+ 가족 차용 추가</button>
+          </div>
+          ${fl.length ? `<div class="table-wrap"><table>
+            <thead><tr><th>차용인 ← 대여인</th><th class="num">차용 잔액(원)</th><th class="num">이율(%)</th><th>약정일 ~ 만기일</th>
+              <th>확정일자</th><th>갱신 예정일</th><th class="num">연 이자혜택</th><th>메모</th></tr></thead>
+            <tbody>${fl.map((l) => {
+              const info = M.familyLoanInfo(l);
+              const i = state.data.loans.indexOf(l);
+              return `<tr data-famloan="${i}">
+                <td>${esc(uname(l.owner))} ← <input data-f="lender" value="${esc(l.lender || '')}" placeholder="이름" style="width:80px">
+                  <select data-f="lenderRelation">${M.GIFT_RELATIONS.map((r) => `<option ${r === l.lenderRelation ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+                <td class="num"><input data-f="balance" data-num type="number" value="${l.balance || 0}" style="min-width:120px;text-align:right"></td>
+                <td class="num"><input data-f="rate" data-num type="number" step="0.01" value="${l.rate || 0}" style="width:70px;text-align:right"></td>
+                <td><input data-f="startDate" type="date" value="${esc(l.startDate || '')}"> ~ <input data-f="endDate" type="date" value="${esc(l.endDate || '')}"></td>
+                <td><input data-f="confirmedDate" type="date" value="${esc(l.confirmedDate || '')}"></td>
+                <td><input data-f="renewPlan" type="date" value="${esc(l.renewPlan || '')}"></td>
+                <td class="num">${M.won(info.benefit)}</td>
+                <td><input data-f="memo" value="${esc(l.memo || '')}" style="min-width:160px"></td></tr>`;
+            }).join('')}</tbody>
+          </table></div>` : '<p class="muted">등록된 가족 차용이 없습니다.</p>'}
+        `;
+        q('#mAddFamLoan').onclick = () => {
+          state.data.loans ||= [];
+          const uId = state.ui.user && state.ui.user !== 'all' ? state.ui.user : state.data.users[0].id;
+          const d = today();
+          state.data.loans.push({
+            id: `loan_${Date.now().toString(36)}`, name: '가족 차용', bank: '가족 차용', number: '', owner: uId,
+            principal: 0, balance: 0, balanceDate: d, rate: 0, type: 'interest_only', startDate: d,
+            endDate: `${Number(d.slice(0, 4)) + 2}${d.slice(4)}`, monthlyPayment: 0, payAccountId: '', memo: '',
+            family: true, lender: '', lenderRelation: '부', confirmedDate: '', renewPlan: '',
+          });
+          touch(); render(); paint();
+        };
+        q('#mFamLoanWrap').querySelectorAll('[data-famloan]').forEach((tr) => {
+          const l = state.data.loans[Number(tr.dataset.famloan)];
+          tr.querySelectorAll('[data-f]').forEach((el) => {
+            const f = el.dataset.f;
+            el.onchange = () => {
+              l[f] = el.hasAttribute('data-num') ? Number(el.value) || 0 : el.value;
+              if (f === 'balance') { l.balanceDate = today(); if (!l.principal) l.principal = l[f]; }
+              if (f === 'lender' && (!l.name || l.name === '가족 차용')) l.name = `${l.lender} 차용`;
+              touch(); render(); paint();
+            };
+          });
+        });
+      };
+      paint();
+    },
+  });
+}
+
+function openGiftGroupModal(grp) {
+  if (!grp) return;
+  const uname = (id) => M.userName(id);
+  const todayIso = today();
+  openBankModal({
+    title: `${uname(grp.receiver)} ← ${grp.givers.join('·')} 합산 그룹`,
+    subtitle: `10년 합산 ${M.won(grp.window)} · 현재 과세표준 ${M.won(grp.base)} · 기납부세액 공제액 ${M.won(grp.prevTax)}`,
+    size: 'xwide',
+    bodyHtml: `
+      <div class="grid" style="margin-bottom:12px">
+        <div class="tile"><div class="label">${Math.round(grp.bracket.rate * 100)}% 구간 잔여 한도</div>
+          <div class="value pos">${grp.bracket.room == null ? '상한 없음' : M.eokMan(grp.bracket.room)}</div>
+          <div class="sub">${grp.bracket.room == null ? '-' : M.won(grp.bracket.room)}</div></div>
+        <div class="tile"><div class="label">10년 합산 증여액</div>
+          <div class="value">${M.eokMan(grp.window)}</div>
+          <div class="sub">누적 총액 ${M.won(grp.total)}</div></div>
+        <div class="tile"><div class="label">누적 납부 증여세</div>
+          <div class="value">${M.eokMan(grp.paid)}</div>
+          <div class="sub">${M.won(grp.paid)}</div></div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>증여일</th><th>10년 합산 제외일</th><th>증여자</th><th>유형</th><th class="num">증여재산가액</th><th class="num">과세표준</th><th class="num">자진납부세액</th><th>비고</th></tr></thead>
+        <tbody>${grp.items.map((g) => {
+          const drop = M.giftDropDate(g);
+          const left = Math.round((new Date(drop) - new Date(todayIso)) / 86400000);
+          return `<tr>
+            <td>${esc(g.date.replace(/-/g, '.'))}</td>
+            <td>${esc(drop.replace(/-/g, '.'))} ${left < 0 ? '<span class="badge badge-good">제외됨</span>' : left <= 730 ? `<span class="badge badge-warn">D-${left}</span>` : ''}</td>
+            <td><b>${esc(g.giver)}</b> (${esc(g.relation)})</td>
+            <td>${esc(g.type || '')}</td>
+            <td class="num"><b>${M.won(g.amount)}</b></td>
+            <td class="num">${M.won(g.base)}</td>
+            <td class="num"><b>${M.won(g.paid)}</b></td>
+            <td style="white-space:normal" class="muted">${esc(g.note || '')}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>
+    `,
+  });
+}
+
+function openGiftSimModal() {
+  const who = state.ui.user && state.ui.user !== 'all' ? state.ui.user : state.data.users[0].id;
+  const quick = [[50000000, '5,000만'], [100000000, '1억'], [150000000, '1.5억'], [200000000, '2억'], [300000000, '3억']];
+  openBankModal({
+    title: '🧮 신규 증여 예상 세액 시뮬레이터',
+    subtitle: '기존 10년 내 증여 합산액과 기납부세액·신고세액공제(3%)를 자동 반영해 예상 세금을 계산합니다',
+    size: 'wide',
+    bodyHtml: `
+      <div class="row-2">
+        <label class="field">예상 증여일<input type="date" id="mgDate" value="${today()}"></label>
+        <label class="field">수증자<select id="mgRecv">${state.data.users.map((u) => `<option value="${u.id}" ${u.id === who ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select></label>
+        <label class="field">증여자 성명<input id="mgGiver" placeholder="예: 부·모·시부·장인 성명"></label>
+        <label class="field">관계 (수증자 기준)<select id="mgRel">${M.GIFT_RELATIONS.map((r) => `<option>${r}</option>`).join('')}</select></label>
+        <label class="field">증여재산 유형<input id="mgType" value="현금"></label>
+        <label class="field">증여재산가액 (원)<input id="mgAmt" type="number" inputmode="numeric" placeholder="예: 100000000" value="100000000"></label>
+      </div>
+      <div class="pick" id="mgQuick">
+        ${quick.map(([v, lbl]) => `<button type="button" data-mg-amt="${v}" class="${v === 100000000 ? 'is-active' : ''}">${lbl}</button>`).join('')}
+      </div>
+      <div class="notice" id="mgEst" style="margin-top:8px"></div>
+      <div class="btn-row" style="justify-content:space-between;margin-top:12px">
+        <button type="button" class="btn btn-primary" id="mgSave">예상 내역으로 원장에 추가</button>
+        <button type="button" class="btn btn-quiet" data-bm-close>닫기</button>
+      </div>
+    `,
+    onMount: ({ q, qa, close }) => {
+      const read = () => ({
+        date: q('#mgDate').value, receiver: q('#mgRecv').value, giver: q('#mgGiver').value.trim(),
+        relation: q('#mgRel').value, type: q('#mgType').value.trim() || '현금', amount: Number(q('#mgAmt').value) || 0,
+      });
+      const showEst = () => {
+        const v = read();
+        if (!v.amount) { q('#mgEst').textContent = '증여 금액을 입력해 주세요.'; return; }
+        const e2 = M.giftEstimate(v);
+        const eff = v.amount > 0 ? e2.paid / v.amount : 0;
+        q('#mgEst').innerHTML = `
+          <div style="font-size:15px;margin-bottom:4px">예상 자진납부 세액 <b class="neg" style="font-size:19px">${M.eokMan(e2.paid)}</b> (${M.won(e2.paid)} · 이번 증여액 대비 실효 <b>${M.pct(eff)}</b>)</div>
+          <div>예상 과세표준 <b>${M.won(e2.base)}</b> · 한계세율 <b>${esc(e2.rate)}</b> · 산출세액 ${M.won(e2.calcTax)} − 기납부 ${M.won(e2.prevTax)} − 신고공제(3%) ${M.won(e2.credit)}</div>
+          ${e2.droppedSinceLast ? '<div class="neg" style="margin-top:4px">※ 마지막 신고 이후 10년 경과로 합산 제외된 과거 증여가 있어 세무사 재검산을 권장합니다.</div>' : ''}`;
+      };
+      ['#mgDate', '#mgRecv', '#mgGiver', '#mgRel', '#mgAmt'].forEach((sel) => {
+        q(sel).addEventListener('input', showEst);
+        q(sel).addEventListener('change', showEst);
+      });
+      qa('[data-mg-amt]').forEach((b) => {
+        b.onclick = () => {
+          q('#mgAmt').value = b.dataset.mgAmt;
+          qa('[data-mg-amt]').forEach((x) => x.classList.toggle('is-active', x === b));
+          showEst();
+        };
+      });
+      q('#mgSave').onclick = () => {
+        const v = read();
+        if (!v.date || !v.giver || !v.amount) { toast('증여일, 증여자 성명, 금액을 모두 입력해 주세요.'); return; }
+        const e2 = M.giftEstimate(v);
+        state.data.gifts ||= [];
+        const rec = {
+          id: `g_${Date.now().toString(36)}`, ...v, ...e2, filing: '', status: '예상',
+          note: '앱 시뮬레이션 예상치 (신고 후 신고서 수치로 확정 필요)', mt: nowStamp(),
+        };
+        delete rec.droppedSinceLast;
+        state.data.gifts.push(rec);
+        touch();
+        close();
+        toast('예상 증여 내역을 추가했습니다.');
+        render();
+      };
+      showEst();
+    },
+  });
+}
+
+function openGiftLedgerModal() {
+  const who = state.ui.user || 'all';
+  const uname = (id) => M.userName(id);
+  let localEdit = editable();
+
+  openBankModal({
+    title: '📜 국세청 신고서 기준 확정 원장 · PDF 대조',
+    subtitle: '홈택스 증여세 신고서 PDF를 올려 1원 단위 일치 여부를 검증하거나 원장을 편집합니다',
+    size: 'xwide',
+    bodyHtml: `<div id="mGiftLedgerWrap"></div>`,
+    onMount: ({ q }) => {
+      const paint = () => {
+        const rows = M.giftList().filter((g) => who === 'all' || g.receiver === who);
+        const givers = [...new Set(rows.map((g) => g.giver))];
+        const giver = givers.includes(state.ui.giftGiver) ? state.ui.giftGiver : 'all';
+        const shown = rows.filter((g) => giver === 'all' || g.giver === giver);
+        const todayIso = today();
+        const dropCell = (g) => {
+          const d = M.giftDropDate(g);
+          const left = Math.round((new Date(d) - new Date(todayIso)) / 86400000);
+          return `<td style="white-space:nowrap">${esc(d.replace(/-/g, '.'))}${left < 0 ? ' <span class="badge badge-good">합산 제외됨</span>'
+            : left <= 365 ? ` <span class="badge badge-warn">D-${left}</span>` : ''}</td>`;
+        };
+
+        const wrap = q('#mGiftLedgerWrap');
+        wrap.innerHTML = `
+          <div class="btn-row" style="justify-content:space-between;margin-bottom:10px">
+            <div class="btn-row">
+              <label class="btn btn-primary">📄 신고서 PDF 자동 대조<input type="file" id="mGiftPdf" accept=".pdf,application/pdf" multiple hidden></label>
+              <label class="btn btn-quiet">증여 JSON 병합<input type="file" id="mGiftFile" accept=".json,application/json" hidden></label>
+            </div>
+            <button type="button" class="btn ${localEdit ? 'btn-primary' : ''}" id="mglToggle">${localEdit ? '✓ 편집 완료' : '✏️ 원장 직접 편집'}</button>
+          </div>
+          <div id="mGiftCheck">${renderGiftChecks()}</div>
+          <div class="table-wrap" style="max-height:58vh;overflow:auto"><table>
+            <thead><tr><th>증여일</th><th>10년 합산 제외</th><th>수증자</th><th>증여자</th><th>재산유형</th><th class="num">증여재산가액</th>
+              <th class="num">과세표준</th><th class="num">산출세액</th><th class="num">자진납부세액</th><th>구분</th><th>관리번호·비고</th>${localEdit ? '<th></th>' : ''}</tr></thead>
+            <tbody>${shown.map((g) => (localEdit ? `<tr data-gift="${esc(g.id)}">
+              <td><input data-f="date" type="date" value="${esc(g.date)}"></td>
+              ${dropCell(g)}
+              <td>${esc(uname(g.receiver))}</td>
+              <td><input data-f="giver" value="${esc(g.giver)}" style="min-width:80px">
+                <select data-f="relation">${M.GIFT_RELATIONS.map((r) => `<option ${r === g.relation ? 'selected' : ''}>${r}</option>`).join('')}</select></td>
+              <td><input data-f="type" value="${esc(g.type || '')}" style="min-width:110px"></td>
+              <td class="num"><input data-f="amount" data-num type="number" value="${g.amount || 0}" style="min-width:120px;text-align:right"></td>
+              <td class="num"><input data-f="base" data-num type="number" value="${g.base || 0}" style="min-width:120px;text-align:right"></td>
+              <td class="num"><input data-f="calcTax" data-num type="number" value="${g.calcTax || 0}" style="min-width:110px;text-align:right"></td>
+              <td class="num"><input data-f="paid" data-num type="number" value="${g.paid || 0}" style="min-width:110px;text-align:right"></td>
+              <td><select data-f="status"><option ${g.status === '신고' ? 'selected' : ''}>신고</option><option ${g.status === '예상' ? 'selected' : ''}>예상</option></select></td>
+              <td><input data-f="note" value="${esc(g.note || '')}" style="min-width:160px"></td>
+              <td><button class="btn btn-quiet" data-f="del" type="button">✕</button></td></tr>`
+            : `<tr><td>${esc(g.date.replace(/-/g, '.'))}</td>${dropCell(g)}<td>${esc(uname(g.receiver))}</td>
+                <td><b>${esc(g.giver)}</b> <span class="muted">(${esc(g.relation)})</span></td><td style="white-space:normal">${esc(g.type || '')}</td>
+                <td class="num"><b>${M.won(g.amount)}</b></td><td class="num">${M.won(g.base)}</td><td class="num">${M.won(g.calcTax)}</td>
+                <td class="num"><b>${M.won(g.paid)}</b></td>
+                <td>${g.status === '예상' ? '<span class="badge badge-warn">예상</span>' : '<span class="badge badge-good">신고</span>'}</td>
+                <td style="white-space:normal;min-width:170px"><span class="muted">${esc(g.note || '')}</span></td></tr>`)).join('')}
+            </tbody>
+          </table></div>
+        `;
+
+        q('#mglToggle').onclick = () => { localEdit = !localEdit; paint(); };
+        q('#mGiftPdf').onchange = async (e) => {
+          const files = [...e.target.files];
+          if (!files.length) return;
+          q('#mGiftCheck').innerHTML = '<p class="muted">신고서 PDF를 판독하는 중…</p>';
+          giftChecks = [];
+          for (const f of files) {
+            try {
+              const parsed = await parseGiftReturn(f);
+              giftChecks.push(parsed ? { fileName: f.name, parsed } : { fileName: f.name, error: '국세청 증여세 신고서 양식이 아닙니다.' });
+            } catch (err) { giftChecks.push({ fileName: f.name, error: err.message }); }
+          }
+          paint();
+        };
+        wrap.querySelectorAll('[data-giftapply]').forEach((b) => {
+          b.onclick = () => {
+            const ck = giftChecks[Number(b.dataset.giftapply)];
+            const m = matchGiftReturn(ck.parsed);
+            if (!m.rec) return;
+            applyGiftReturn(m.rec, ck.parsed);
+            touch(); toast('신고서 수치로 확정 반영했습니다.'); render(); paint();
+          };
+        });
+        wrap.querySelectorAll('[data-giftnew]').forEach((b) => {
+          b.onclick = () => {
+            const r = giftChecks[Number(b.dataset.giftnew)].parsed;
+            const rel = { 자: '부', 녀: '부', 사위: '장인', 자부: '시부', 며느리: '시부' }[r.relationText] || '기타친족';
+            const rec = { id: `g_${Date.now().toString(36)}`, date: r.date, receiver: matchGiftReturn(r).recvId || state.data.users[0].id,
+              giver: `${r.giverInitial || ''}**`, relation: rel, type: '현금', note: '신고서 PDF 등록분 (증여자 성명·관계 확인 필요)' };
+            applyGiftReturn(rec, r);
+            state.data.gifts ||= [];
+            state.data.gifts.push(rec);
+            touch(); toast('새 증여로 추가했습니다.'); render(); paint();
+          };
+        });
+        q('#mGiftFile').onchange = async (e) => {
+          try {
+            const data = JSON.parse(await e.target.files[0].text());
+            const list = Array.isArray(data) ? data : data.gifts;
+            if (!Array.isArray(list)) throw new Error('증여 내역(gifts) 형식의 JSON이 아닙니다.');
+            const r = mergeGifts(list);
+            touch();
+            toast(r.added || r.updated ? `증여 내역 병합 완료 (추가 ${r.added}건, 갱신 ${r.updated}건)` : '변경된 증여 내역이 없습니다.');
+            render(); paint();
+          } catch (err) { toast(err.message); }
+        };
+        if (!localEdit) return;
+        wrap.querySelectorAll('[data-gift]').forEach((tr) => {
+          const rec = (state.data.gifts || []).find((x) => x.id === tr.dataset.gift);
+          if (!rec) return;
+          tr.querySelectorAll('[data-f]').forEach((el) => {
+            const f = el.dataset.f;
+            if (f === 'del') {
+              el.onclick = () => {
+                if (!confirm(`${rec.date} ${rec.giver} ${M.won(rec.amount)} 내역을 삭제할까요?`)) return;
+                rec.deleted = true;
+                rec.mt = nowStamp();
+                touch(); render(); paint();
+              };
+              return;
+            }
+            el.onchange = () => {
+              rec[f] = el.hasAttribute('data-num') ? Number(el.value) || 0 : el.value;
+              rec.mt = nowStamp();
+              touch(); render(); paint();
+            };
+          });
+        });
+      };
+      paint();
+    },
+  });
 }
 
 function mountGift() {
-  document.querySelectorAll('[data-famloan]').forEach((tr) => {
-    const l = state.data.loans[Number(tr.dataset.famloan)];
-    tr.querySelectorAll('[data-f]').forEach((el) => {
-      const f = el.dataset.f;
-      el.onchange = () => {
-        l[f] = el.hasAttribute('data-num') ? Number(el.value) || 0 : el.value;
-        if (f === 'balance') { l.balanceDate = today(); if (!l.principal) l.principal = l[f]; }
-        if (f === 'lender' && (!l.name || l.name === '가족 차용')) l.name = `${l.lender} 차용`;
-        touch(); render();
-      };
-    });
-  });
-  const addFam = document.getElementById('addFamLoan');
-  if (addFam) addFam.onclick = () => {
-    state.data.loans ||= [];
-    const who = state.ui.user && state.ui.user !== 'all' ? state.ui.user : state.data.users[0].id;
-    const d = today();
-    state.data.loans.push({
-      id: `loan_${Date.now().toString(36)}`, name: '가족 차용', bank: '가족 차용', number: '', owner: who,
-      principal: 0, balance: 0, balanceDate: d, rate: 0, type: 'interest_only', startDate: d,
-      endDate: `${Number(d.slice(0, 4)) + 2}${d.slice(4)}`, monthlyPayment: 0, payAccountId: '', memo: '',
-      family: true, lender: '', lenderRelation: '부', confirmedDate: '', renewPlan: '',
-    });
-    touch(); render();
-  };
+  const who = state.ui.user || 'all';
+  const st = M.giftStatus(who);
+  const rows = M.giftList().filter((g) => who === 'all' || g.receiver === who);
+  const givers = [...new Set(rows.map((g) => g.giver))];
+  const giver = givers.includes(state.ui.giftGiver) ? state.ui.giftGiver : 'all';
+  const groups = st.groups.filter((o) => giver === 'all' || o.givers.includes(giver));
+
   const giverSel = document.getElementById('giftGiver');
   if (giverSel) giverSel.onchange = () => { state.ui.giftGiver = giverSel.value; saveUI(); render(); };
-  const fold = document.getElementById('giftFold');
-  if (fold) fold.ontoggle = () => { state.ui.giftsOpen = fold.open; saveUI(); };
 
-  const pdfIn = document.getElementById('giftPdf');
-  if (pdfIn) pdfIn.onchange = async (e) => {
-    const files = [...e.target.files];
-    if (!files.length) return;
-    document.getElementById('giftCheck').innerHTML = '<p class="muted">신고서 PDF를 판독하는 중…</p>';
-    giftChecks = [];
-    for (const f of files) {
-      try {
-        const parsed = await parseGiftReturn(f);
-        giftChecks.push(parsed ? { fileName: f.name, parsed } : { fileName: f.name, error: '국세청 증여세 신고서 양식이 아닙니다.' });
-      } catch (err) { giftChecks.push({ fileName: f.name, error: err.message }); }
-    }
-    state.ui.giftsOpen = true;
-    render();
-  };
-  document.querySelectorAll('[data-giftapply]').forEach((b) => {
-    b.onclick = () => {
-      const ck = giftChecks[Number(b.dataset.giftapply)];
-      const m = matchGiftReturn(ck.parsed);
-      if (!m.rec) return;
-      applyGiftReturn(m.rec, ck.parsed);
-      touch(); toast('신고서 수치로 확정 반영했습니다.'); render();
-    };
-  });
-  document.querySelectorAll('[data-giftnew]').forEach((b) => {
-    b.onclick = () => {
-      const r = giftChecks[Number(b.dataset.giftnew)].parsed;
-      const rel = { 자: '부', 녀: '부', 사위: '장인', 자부: '시부', 며느리: '시부' }[r.relationText] || '기타친족';
-      const rec = { id: `g_${Date.now().toString(36)}`, date: r.date, receiver: matchGiftReturn(r).recvId || state.data.users[0].id,
-        giver: `${r.giverInitial || ''}**`, relation: rel, type: '현금', note: '신고서 PDF 등록분 (증여자 성명·관계 확인 필요)' };
-      applyGiftReturn(rec, r);
-      state.data.gifts ||= [];
-      state.data.gifts.push(rec);
-      touch(); toast('새 증여로 추가했습니다.'); render();
-    };
+  const btnFam = document.getElementById('btnManageFamLoan');
+  if (btnFam) btnFam.onclick = () => openFamilyLoanModal();
+  document.querySelectorAll('[data-open-famloan]').forEach((card) => {
+    card.onclick = () => openFamilyLoanModal();
+    card.onkeydown = (e) => { if (e.key === 'Enter') openFamilyLoanModal(); };
   });
 
-  const file = document.getElementById('giftFile');
-  if (file) file.onchange = async (e) => {
-    try {
-      const data = JSON.parse(await e.target.files[0].text());
-      const list = Array.isArray(data) ? data : data.gifts;
-      if (!Array.isArray(list)) throw new Error('증여 내역(gifts) 형식의 JSON이 아닙니다.');
-      const r = mergeGifts(list);
-      touch();
-      toast(r.added || r.updated ? `증여 내역 병합 완료 (추가 ${r.added}건, 갱신 ${r.updated}건)` : '변경된 증여 내역이 없습니다.');
-      render();
-    } catch (err) { toast(err.message); }
-  };
-
-  if (!editable()) return;
-  const g = (id) => document.getElementById(id);
-  const read = () => ({
-    date: g('gDate').value, receiver: g('gRecv').value, giver: g('gGiver').value.trim(),
-    relation: g('gRel').value, type: g('gType').value.trim() || '현금', amount: Number(g('gAmt').value) || 0,
+  document.querySelectorAll('[data-open-giftgrp]').forEach((card) => {
+    card.onclick = () => openGiftGroupModal(groups[Number(card.dataset.openGiftgrp)]);
+    card.onkeydown = (e) => { if (e.key === 'Enter') openGiftGroupModal(groups[Number(card.dataset.openGiftgrp)]); };
   });
-  const showEst = () => {
-    const v = read();
-    if (!v.amount) { g('gEst').textContent = '금액을 입력하면 예상 증여세가 자동 계산됩니다.'; return; }
-    const e2 = M.giftEstimate(v);
-    g('gEst').innerHTML = `예상 과세표준 <b>${M.won(e2.base)}</b> · 한계세율 ${esc(e2.rate)} · 산출세액 ${M.won(e2.calcTax)}
-      − 기납부 ${M.won(e2.prevTax)} − 신고세액공제 ${M.won(e2.credit)} = <b>예상 납부세액 ${M.won(e2.paid)}</b>
-      ${e2.droppedSinceLast ? '<br>※ 10년 경과로 합산 제외되는 과거 증여가 있어 실제 세액과 차이가 날 수 있습니다.' : ''}`;
-  };
-  ['gDate', 'gRecv', 'gGiver', 'gRel', 'gAmt'].forEach((id) => g(id)?.addEventListener('input', showEst));
-  g('gRel')?.addEventListener('change', showEst);
-  g('gRecv')?.addEventListener('change', showEst);
-  if (g('gSave')) {
-    g('gSave').onclick = () => {
-      const v = read();
-      if (!v.date || !v.giver || !v.amount) { toast('증여일, 증여자, 금액을 입력해 주세요.'); return; }
-      const e2 = M.giftEstimate(v);
-      state.data.gifts ||= [];
-      state.data.gifts.push({
-        id: `g_${Date.now().toString(36)}`, ...v, ...e2, filing: '', status: '예상',
-        note: '앱 시뮬레이션 예상치 (신고 후 신고서 수치로 확정 필요)', mt: nowStamp(),
-      });
-      delete state.data.gifts[state.data.gifts.length - 1].droppedSinceLast;
-      touch();
-      toast('예상 증여 내역을 추가했습니다.');
-      render();
-    };
-  }
 
-  document.querySelectorAll('[data-gift]').forEach((tr) => {
-    const rec = (state.data.gifts || []).find((x) => x.id === tr.dataset.gift);
-    if (!rec) return;
-    tr.querySelectorAll('[data-f]').forEach((el) => {
-      const f = el.dataset.f;
-      if (f === 'del') {
-        el.onclick = () => {
-          if (!confirm(`${rec.date} ${rec.giver} ${M.won(rec.amount)} 내역을 삭제할까요?`)) return;
-          rec.deleted = true;
-          rec.mt = nowStamp();
-          touch(); render();
-        };
-        return;
-      }
-      el.onchange = () => {
-        rec[f] = el.hasAttribute('data-num') ? Number(el.value) || 0 : el.value;
-        rec.mt = nowStamp();
-        touch(); render();
-      };
-    });
+  ['btnTopGiftSim', 'menuGiftSim'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.onclick = () => openGiftSimModal();
+  });
+  ['btnTopGiftLedger', 'menuGiftLedger'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.onclick = () => openGiftLedgerModal();
   });
 }
 
