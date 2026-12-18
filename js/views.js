@@ -64,6 +64,23 @@ export function resetTab(view) {
 
 const lockNote = (what) => `<div class="notice" style="margin-bottom:10px">현재 <b>보기 모드</b>입니다. ${what} 수정은 상단 <b>편집</b> 버튼을 누르세요.</div>`;
 
+/** 상용 금융앱 단색 라인 아이콘 (이모지 대체) */
+const SVG = {
+  calc: '<svg class="action-svg" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 7h8"/><path d="M8 12h2"/><path d="M14 12h2"/><path d="M8 16h2"/><path d="M14 16h2"/></svg>',
+  chart: '<svg class="action-svg" viewBox="0 0 24 24"><path d="M4 19h16"/><path d="M7 15v-5"/><path d="M12 15V7"/><path d="M17 15v-8"/></svg>',
+  list: '<svg class="action-svg" viewBox="0 0 24 24"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>',
+  flow: '<svg class="action-svg" viewBox="0 0 24 24"><path d="M7 17L17 7"/><path d="M8 7h9v9"/></svg>',
+  trend: '<svg class="action-svg" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M16 7h5v5"/></svg>',
+  doc: '<svg class="action-svg" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>',
+};
+
+function actionPillHtml(id, iconSvg, label) {
+  return `<button type="button" class="action-pill" id="${id}">
+    <span class="action-pill-left">${iconSvg}<span>${esc(label)}</span></span>
+    <span class="bank-chev">›</span>
+  </button>`;
+}
+
 /** 상용 금융앱 스타일 공통 팝업·바텀시트 모달 헬퍼 */
 function openBankModal({ title, subtitle = '', size = '', bodyHtml = '', onMount = null }) {
   const root = document.getElementById('modalRoot') || document.body;
@@ -322,36 +339,55 @@ export function invest() {
   const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('ko-KR');
   const mkt = state.market?.data || null;
 
-  const tile = (label, o, cls = '') => {
+  const assetRowHtml = (label, o) => {
     const singleH = (inv.holdings || []).filter((x) => (x.group || 'jeonbuk') === o.key);
     const hObj = singleH.length === 1 ? singleH[0] : null;
     const hIdx = hObj ? (inv.holdings || []).indexOf(hObj) : -1;
     const lm = hObj ? M.holdingLiveMetrics(hObj, mkt) : null;
-    const linkUrl = hObj ? M.naverMarketUrl(hObj) : '';
-    const shortLbl = M.shortAssetTitle(label);
-    const titleHtml = linkUrl
-      ? `<a class="fund-link" href="${esc(linkUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(label)}">${esc(shortLbl)} <span class="ext-ico">↗</span></a>`
-      : esc(shortLbl);
-    const rateTxt = o.rate != null && o.principal > 0 ? `${o.rate > 0 ? '+' : ''}${M.pct(o.rate)}` : '';
-    let liveSub = '';
-    if (lm?.live && lm.kind === 'crypto') {
-      const chgCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
-      const chgSign = lm.changeRate > 0 ? '+' : '';
-      const prTxt = lm.price >= 10000 ? fmtInt(lm.price) : fmtDec(lm.price, lm.price < 1000 ? 1 : 0);
-      liveSub = `<div class="sub" style="margin-top:5px">현재가 <b>${prTxt}원</b> <span class="${chgCls}">(${chgSign}${lm.changeRate}%)</span>${
-        lm.qty > 0 && Math.abs(lm.liveVal - lm.savedVal) >= 1000 ? ` · 실시간 <b>${M.eokMan(lm.liveVal)}</b>` : ''}</div>`;
+    const otherObj = o.otherIdx != null ? state.data.otherAssets?.[o.otherIdx] : null;
+    const isJoint = otherObj?.shares && Object.keys(otherObj.shares).length > 1;
+    const sp = M.splitAssetLabel(label, {
+      kind: o.kind || '',
+      account: otherObj?.account || hObj?.account || '',
+      shareNote: isJoint && state.ui.user === 'all' ? '공동명의' : '',
+    });
+
+    const isZeroSavings = o.principal > 0 && Math.abs(o.profit) < 1;
+    const rateTxt = o.rate != null && o.principal > 0 && !isZeroSavings
+      ? `${o.rate > 0 ? '+' : ''}${M.pct(o.rate)}`
+      : '';
+    let gainLine = '';
+    if (o.noPrincipal) {
+      gainLine = '<div class="asset-gain-line muted">원금 미입력</div>';
+    } else if (isZeroSavings) {
+      gainLine = '<div class="asset-gain-line muted">납입원금</div>';
+    } else if (o.principal > 0) {
+      gainLine = `<div class="asset-gain-line ${o.profit >= 0 ? 'pos' : 'neg'}">${M.eokMan(o.profit, { sign: true })}${rateTxt ? ` (${rateTxt})` : ''}</div>`;
+    } else {
+      gainLine = `<div class="asset-gain-line ${o.profit >= 0 ? 'pos' : 'neg'}">${M.eokMan(o.profit, { sign: true })}</div>`;
     }
-    return `<div class="tile tap ${cls}" data-open-asset="${esc(o.key)}" style="padding:15px 17px" role="button" tabindex="0">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
-        <div class="label" style="font-size:14px;font-weight:750;color:var(--text-primary)">${titleHtml}</div>
-        ${rateTxt ? `<span class="fund-rate-hero ${o.profit >= 0 ? 'pos' : 'neg'}" style="font-size:17.5px">${rateTxt}</span>` : '<span class="bank-chev">›</span>'}
+
+    let liveTag = '';
+    if (lm?.live && lm.kind === 'crypto' && hIdx >= 0) {
+      const prTxt = lm.price >= 10000 ? fmtInt(lm.price) : fmtDec(lm.price, lm.price < 1000 ? 1 : 0);
+      liveTag = ` · 현재 ${prTxt}원`;
+    }
+
+    return `<div class="asset-row-item" data-open-asset="${esc(o.key)}" role="button" tabindex="0">
+      <div class="asset-row-left">
+        <div class="brand-ava tone-${sp.tone}">${esc(sp.badge)}</div>
+        <div class="asset-title-stack">
+          <div class="asset-main-name">${esc(sp.main)}</div>
+          ${(sp.sub || liveTag) ? `<div class="asset-sub-org">${esc(sp.sub)}${esc(liveTag)}</div>` : ''}
+        </div>
       </div>
-      <div class="value" style="font-size:22.5px;margin-top:6px" title="${esc(M.won(o.value))}">${M.eokMan(o.value)}</div>
-      ${o.noPrincipal ? '<div class="sub muted">원금 기록 없음 · 눌러서 상세 보기</div>'
-      : o.principal > 0 ? `<div class="sub" style="margin-top:4px"><span class="${o.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:700">${M.eokMan(o.profit, { sign: true })}</span> · 원금 ${M.eokMan(o.principal)}</div>`
-      : `<div class="sub gain ${o.profit >= 0 ? 'pos' : 'neg'}">실현 손익 ${M.eokMan(o.profit, { sign: true })}</div>`}
-      ${liveSub}
-      ${lm?.kind === 'crypto' && hIdx >= 0 ? `<div style="margin-top:8px"><button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">📈 시세 추세</button></div>` : ''}
+      <div class="asset-row-right">
+        <div>
+          <div class="asset-val-num" title="${esc(M.won(o.value))}">${M.eokMan(o.value)}</div>
+          ${gainLine}
+        </div>
+        <span class="bank-chev">›</span>
+      </div>
     </div>`;
   };
 
@@ -359,7 +395,6 @@ export function invest() {
   const jbShare = M.groupShare('jeonbuk');
   const jbGroup = s.groups.jeonbuk;
   const jbHoldings = jbShare > 0 ? (inv.holdings || []).filter((h) => (h.group || 'jeonbuk') === 'jeonbuk') : [];
-  const jbTotalVal = jbHoldings.reduce((acc, h) => acc + Math.round((Number(h.value) || 0) * jbShare), 0);
 
   // 실시간 시세가 저장된 평가금액과 차이가 있는 항목 목록
   const liveDiffCount = mkt ? (inv.holdings || []).filter((h) => {
@@ -369,134 +404,155 @@ export function invest() {
 
   let jbSpotlightHtml = '';
   if (jbGroup && jbHoldings.length) {
-    const jbCards = jbHoldings.map((h) => {
+    const fundList = jbHoldings.filter((h) => h.kind === 'fund');
+    const cashFxList = jbHoldings.filter((h) => h.kind !== 'fund');
+
+    const jbFundCards = fundList.map((h) => {
       const origIdx = (inv.holdings || []).indexOf(h);
       const val = Math.round((Number(h.value) || 0) * jbShare);
-      const weight = jbTotalVal > 0 ? Math.min(100, (val / jbTotalVal) * 100) : 0;
       const lm = M.holdingLiveMetrics(h, mkt);
       const navUrl = M.naverMarketUrl(h);
-      const shortName = M.shortAssetTitle(h.name);
+      const sp = M.splitAssetLabel(h.name, { account: h.account });
       const fullTip = [h.name, h.account].filter(Boolean).join(' · ');
       const nameHtml = navUrl
-        ? `<a class="fund-link" href="${esc(navUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(fullTip)} (클릭 시 네이버 증권)">${esc(shortName)} <span class="ext-ico">↗</span></a>`
-        : `<span title="${esc(fullTip)}">${esc(shortName)}</span>`;
+        ? `<a class="fund-link" href="${esc(navUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(fullTip)}">${esc(sp.main)} <span class="ext-ico">↗</span></a>`
+        : `<span title="${esc(fullTip)}">${esc(sp.main)}</span>`;
 
-      const canDca = h.kind === 'fund' && h.appPrincipal && val > 0;
-      const canTrend = (h.kind === 'fund' && M.resolveFundCode(h)) || h.kind === 'fx';
-      const needLink = h.kind === 'fund' && !M.resolveFundCode(h);
+      const canDca = h.appPrincipal && val > 0;
+      const canTrend = !!M.resolveFundCode(h);
+      const needLink = !M.resolveFundCode(h);
 
-      let rightBadge = `<span class="chip">비중 ${weight.toFixed(0)}%</span>`;
-      let subLine = '';
+      const prin = Math.round(Number(h.appPrincipal || 0) * jbShare);
+      const pf = val - prin;
+      const rt = prin > 0 ? pf / prin : 0;
+      const rightBadge = prin > 0
+        ? `<span class="fund-rate-hero ${pf >= 0 ? 'pos' : 'neg'}">${rt >= 0 ? '+' : ''}${M.pct(rt)}</span>`
+        : '';
+      const subLine = prin > 0
+        ? `<span class="${pf >= 0 ? 'pos' : 'neg'}" style="font-weight:750">${M.eokMan(pf, { sign: true })}</span><span>· 원금 ${M.eokMan(prin)}</span>`
+        : '';
+
       let quoteBar = '';
-      let progressPct = weight;
-
-      if (h.kind === 'fund' && h.appPrincipal) {
-        const prin = Math.round(Number(h.appPrincipal) * jbShare);
-        const pf = val - prin;
-        const rt = prin > 0 ? pf / prin : 0;
-        rightBadge = `<div>
-          <div class="fund-rate-hero ${pf >= 0 ? 'pos' : 'neg'}">${rt >= 0 ? '+' : ''}${M.pct(rt)}</div>
-          <div class="muted" style="text-align:right;font-size:11px;margin-top:2px">비중 ${weight.toFixed(0)}%</div>
+      if (lm?.live) {
+        const cCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
+        const sign = lm.changeRate > 0 ? '+' : '';
+        quoteBar = `<div class="live-quote-line">
+          <span>기준가 <b>${fmtInt(lm.basePrice)}</b> <span class="${cCls}">(${sign}${lm.changeRate.toFixed(1)}%)</span></span>
+          ${lm.myAvgNav ? `<span>평단 <b>${fmtInt(lm.myAvgNav)}</b></span>` : ''}
         </div>`;
-        subLine = `<span class="${pf >= 0 ? 'pos' : 'neg'}" style="font-weight:750">${M.eokMan(pf, { sign: true })}</span><span>· 원금 ${M.eokMan(prin)}</span>`;
-        if (lm?.live) {
-          const cCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
-          const arrow = lm.changeRate > 0 ? '▲' : lm.changeRate < 0 ? '▼' : '';
-          progressPct = lm.myAvgNav > 0 ? Math.min(100, (lm.basePrice / lm.myAvgNav) * 100) : weight;
-          quoteBar = `<div class="live-quote-line">
-            <span>현재 <b>${fmtInt(lm.basePrice)}원</b> <span class="${cCls}">(${arrow}${Math.abs(lm.changeRate).toFixed(1)}%)</span></span>
-            ${lm.myAvgNav ? `<span class="muted">내 평단 <b>${fmtInt(lm.myAvgNav)}원</b></span>` : ''}
-          </div>`;
-        }
-      } else if (h.kind === 'fx' && s.fx) {
-        const usd = h.usd ?? usdOf(h);
-        const pf = s.fx.profit;
-        const rt = s.fx.rate || 0;
-        rightBadge = `<div>
-          <div class="fund-rate-hero ${pf >= 0 ? 'pos' : 'neg'}">${rt >= 0 ? '+' : ''}${M.pct(rt)}</div>
-          <div class="muted" style="text-align:right;font-size:11px;margin-top:2px">외화예금</div>
-        </div>`;
-        subLine = `<span class="${pf >= 0 ? 'pos' : 'neg'}" style="font-weight:750">환차 ${M.eokMan(pf, { sign: true })}</span>${usd ? `<span>· ${usd.toLocaleString('en-US', { maximumFractionDigits: 0 })} USD</span>` : ''}`;
-        if (lm?.live) {
-          const cCls = lm.changeRate > 0 ? 'pos' : lm.changeRate < 0 ? 'neg' : '';
-          const arrow = lm.changeRate > 0 ? '▲' : lm.changeRate < 0 ? '▼' : '';
-          quoteBar = `<div class="live-quote-line">
-            <span>실시간 <b>${fmtDec(lm.rate, 1)}원</b> <span class="${cCls}">(${arrow}${Math.abs(lm.changeRate)}%)</span></span>
-            <span class="muted">환산 <b>${M.eokMan(lm.liveVal)}</b></span>
-          </div>`;
-        }
-      } else {
-        rightBadge = '<span class="chip">대기 현금</span>';
-        subLine = `<span>${M.won(val)} · 즉시 매수 가능 예수금</span>`;
       }
 
       let btnRowHtml = '';
       if (canTrend && canDca) {
         btnRowHtml = `<div class="fund-btn-pair">
-          <button type="button" data-trend-hold="${origIdx}">📈 추세 그래프</button>
-          <button type="button" data-dca-jump="hold_${origIdx}">🧮 물타기</button>
+          <button type="button" data-trend-hold="${origIdx}">시세 추이</button>
+          <button type="button" data-dca-jump="hold_${origIdx}">물타기</button>
         </div>`;
       } else if (canTrend) {
-        btnRowHtml = `<div class="fund-btn-pair single">
-          <button type="button" data-trend-hold="${origIdx}">📈 환율 추세 그래프</button>
-        </div>`;
+        btnRowHtml = `<div class="fund-btn-pair single"><button type="button" data-trend-hold="${origIdx}">시세 추이</button></div>`;
       } else if (needLink) {
-        btnRowHtml = `<div class="fund-btn-pair single">
-          <button type="button" data-link-fund="${origIdx}">🔍 네이버 펀드 연결</button>
-        </div>`;
+        btnRowHtml = `<div class="fund-btn-pair single"><button type="button" data-link-fund="${origIdx}">펀드 코드 연결</button></div>`;
       }
 
       return `<div class="fund-card">
         <div>
           <div class="fund-top">
-            <div class="fund-name">${nameHtml}</div>
+            <div class="fund-title-group">
+              <div class="brand-ava sm tone-${sp.tone}">${esc(sp.badge)}</div>
+              <div>
+                <div class="fund-name">${nameHtml}</div>
+                ${sp.sub ? `<div class="fund-org">${esc(sp.sub)}</div>` : ''}
+              </div>
+            </div>
             ${rightBadge}
           </div>
-          <div class="fund-val-big" style="margin-top:8px" title="정확한 금액: ${esc(M.won(val))}">${M.eokMan(val)}</div>
+          <div class="fund-val-big" style="margin-top:12px" title="${esc(M.won(val))}">${M.eokMan(val)}</div>
           <div class="fund-sub-line">${subLine}</div>
         </div>
         <div>
           ${quoteBar}
-          <div class="mini-bar" style="margin-top:8px"><i style="width:${progressPct.toFixed(1)}%"></i></div>
-          ${btnRowHtml ? `<div style="margin-top:9px">${btnRowHtml}</div>` : ''}
+          ${btnRowHtml ? `<div style="margin-top:8px">${btnRowHtml}</div>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+
+    const jbCashRows = cashFxList.map((h) => {
+      const origIdx = (inv.holdings || []).indexOf(h);
+      const val = Math.round((Number(h.value) || 0) * jbShare);
+      const lm = M.holdingLiveMetrics(h, mkt);
+      if (h.kind === 'fx' && s.fx) {
+        const usd = h.usd ?? usdOf(h);
+        const pf = s.fx.profit;
+        const rt = s.fx.rate || 0;
+        const fxLive = lm?.live ? ` · $1 ${fmtDec(lm.rate, 0)}원` : '';
+        return `<div class="asset-row-item" data-trend-hold="${origIdx}" style="background:var(--subtle)" role="button" tabindex="0">
+          <div class="asset-row-left">
+            <div class="brand-ava sm tone-teal">USD</div>
+            <div class="asset-title-stack">
+              <div class="asset-main-name" style="font-size:14.5px">외화예금</div>
+              <div class="asset-sub-org">${usd ? `(${usd.toLocaleString('en-US', { maximumFractionDigits: 0 })} USD${fxLive})` : '(달러)'}</div>
+            </div>
+          </div>
+          <div class="asset-row-right">
+            <div>
+              <div class="asset-val-num" style="font-size:16.5px" title="${esc(M.won(val))}">${M.eokMan(val)}</div>
+              <div class="asset-gain-line ${pf >= 0 ? 'pos' : 'neg'}">${M.eokMan(pf, { sign: true })} (${rt >= 0 ? '+' : ''}${M.pct(rt)})</div>
+            </div>
+            <span class="bank-chev">›</span>
+          </div>
+        </div>`;
+      }
+      return `<div class="asset-row-item" id="jbCashOpenLedger" style="background:var(--subtle)" role="button" tabindex="0">
+        <div class="asset-row-left">
+          <div class="brand-ava sm tone-blue">JB</div>
+          <div class="asset-title-stack">
+            <div class="asset-main-name" style="font-size:14.5px">전북 저축예금</div>
+            <div class="asset-sub-org">(대기 예수금)</div>
+          </div>
+        </div>
+        <div class="asset-row-right">
+          <div>
+            <div class="asset-val-num" style="font-size:16.5px" title="${esc(M.won(val))}">${M.eokMan(val)}</div>
+            <div class="asset-gain-line muted">${M.won(val)}</div>
+          </div>
         </div>
       </div>`;
     }).join('');
 
     const mktBusy = !!state.market?.loading;
-    const mktNote = mktBusy ? '시세 조회 중…'
-      : mkt ? `네이버·하나은행 연동${mkt.fx ? ` ($1=${fmtDec(mkt.fx.price, 1)}원)` : ''}`
-      : (state.market?.error ? '시세 연결 대기' : '');
+    const fxNote = mkt?.fx ? `$1 ${fmtDec(mkt.fx.price, 0)}원` : '';
 
     jbSpotlightHtml = `
     <div class="card">
-      <div class="card-head" style="align-items:flex-start;margin-bottom:10px">
+      <div class="card-head" style="align-items:center;margin-bottom:4px">
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <h2 style="font-size:17.5px;margin:0">전북은행 포트폴리오</h2>
-            ${mktNote ? `<span class="chip">${esc(mktNote)}</span>` : ''}
+            <h2>전북은행 투자</h2>
+            ${fxNote ? `<span class="chip">${esc(fxNote)}</span>` : ''}
           </div>
           <div class="jb-headline">
             <b class="big" title="${esc(M.won(jbGroup.value))}">${M.eokMan(jbGroup.value)}</b>
-            <span class="${jbGroup.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:800">${M.eokMan(jbGroup.profit, { sign: true })} (${jbGroup.rate >= 0 ? '+' : ''}${M.pct(jbGroup.rate)})</span>
-            <span class="muted">· 순투입 원금 ${M.eokMan(jbGroup.principal)} (기준일 ${esc(inv.valuationDate || '-')})</span>
+            <span class="${jbGroup.profit >= 0 ? 'pos' : 'neg'}" style="font-weight:750">${M.eokMan(jbGroup.profit, { sign: true })} (${jbGroup.rate >= 0 ? '+' : ''}${M.pct(jbGroup.rate)})</span>
+            <span>· 원금 ${M.eokMan(jbGroup.principal)}</span>
           </div>
         </div>
         <div class="btn-row">
-          <button type="button" class="btn" id="btnRefreshMarket" style="font-size:12.5px;padding:6px 11px" ${mktBusy ? 'disabled' : ''}>↻ 시세</button>
-          ${liveDiffCount ? `<button type="button" class="btn btn-primary" id="btnApplyLiveMarket" style="font-size:12.5px;padding:6px 12px">시세 반영 (${liveDiffCount})</button>` : ''}
-          ${editable() ? '<button type="button" class="btn btn-quiet" id="btnSearchFundAny" style="font-size:12.5px;padding:6px 10px">🔍 펀드 연결</button>' : ''}
-          <button type="button" class="btn btn-quiet" id="gotoMonthlyFromInvest" style="font-size:12.5px;padding:6px 10px">업데이트 ›</button>
+          <button type="button" class="btn" id="btnRefreshMarket" ${mktBusy ? 'disabled' : ''}>${mktBusy ? '조회 중…' : '시세 갱신'}</button>
+          ${liveDiffCount ? `<button type="button" class="btn btn-primary" id="btnApplyLiveMarket">시세 반영 (${liveDiffCount})</button>` : ''}
+          ${editable() ? '<button type="button" class="btn btn-quiet" id="btnSearchFundAny">펀드 연결</button>' : ''}
         </div>
       </div>
-      <div class="fund-grid">${jbCards}</div>
+      ${jbFundCards ? `<div class="fund-grid">${jbFundCards}</div>` : ''}
+      ${jbCashRows ? `<div class="jb-cash-grid">${jbCashRows}</div>` : ''}
     </div>`;
   }
 
   const secondaryItems = jbSpotlightHtml
     ? items.filter((o) => !['jeonbuk', 'jb_fund', 'jb_fx'].includes(o.key))
     : items;
-  const activeSecondary = secondaryItems.filter((o) => !o.soldOut && o.value > 0);
+  const activeSecondary = secondaryItems
+    .filter((o) => !o.soldOut && o.value > 0)
+    .sort((a, b) => b.value - a.value);
   const soldSecondary = secondaryItems.filter((o) => o.soldOut || o.value <= 0);
 
   const soldStripHtml = soldSecondary.map((o) => {
@@ -504,106 +560,73 @@ export function invest() {
     const hObj = singleH.length === 1 ? singleH[0] : null;
     const hIdx = hObj ? (inv.holdings || []).indexOf(hObj) : -1;
     const lm = hObj ? M.holdingLiveMetrics(hObj, mkt) : null;
-    const prTxt = lm?.live && lm.price ? ` · 참고 현재가 1 ${esc(lm.symbol)} ${fmtInt(lm.price)}원 (${lm.changeRate > 0 ? '+' : ''}${lm.changeRate}%)` : '';
+    const sp = M.splitAssetLabel(o.label);
     return `<div class="sold-strip">
-      <div>
-        <span class="badge badge-muted" style="margin-right:6px">전량 매도</span>
-        <b>${esc(o.label)}</b> · 누적 투입 ${M.eokMan(o.inflow)} 대비 실현 손익 <b class="${o.profit >= 0 ? 'pos' : 'neg'}">${M.eokMan(o.profit, { sign: true })} (${o.rate >= 0 ? '+' : ''}${M.pct(o.rate)})</b>${prTxt}
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="badge badge-muted">매도 완료</span>
+        <b>${esc(sp.main)}</b>
+        ${sp.sub ? `<span class="muted">${esc(sp.sub)}</span>` : ''}
+        <span>· 실현 <b class="${o.profit >= 0 ? 'pos' : 'neg'}">${M.eokMan(o.profit, { sign: true })} (${o.rate >= 0 ? '+' : ''}${M.pct(o.rate)})</b></span>
       </div>
-      ${hIdx >= 0 && lm?.kind === 'crypto' ? `<button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">📈 시세 추세</button>` : ''}
+      ${hIdx >= 0 && lm?.kind === 'crypto' ? `<button type="button" class="chip tap-chip" data-trend-hold="${hIdx}">시세 보기 ›</button>` : ''}
     </div>`;
   }).join('');
 
-  const totalLedgerCount = (inv.holdings?.length || 0) + (state.data.otherAssets?.length || 0);
-  const totalFlowCount = (inv.flows || []).filter((f) => M.groupShare(f.group)).length;
-
   return `
-  ${who ? `<div class="notice" style="margin-bottom:12px"><b>${esc(who)}</b> 지분 기준입니다. 공동명의 자산은 지분 비율만큼 계산됩니다.
-    ${M.hasUnownedAssets() ? '소유자 미지정 자산은 전체 금액으로 표시됩니다.' : ''}</div>` : ''}
+  ${who ? `<div class="notice" style="margin-bottom:12px"><b>${esc(who)}</b> 지분 기준 (공동명의 50% 반영)</div>` : ''}
   ${editable() ? `<div class="notice" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-    <span><b>편집 모드</b> · 개별 자산 카드를 누르거나 정밀 원장을 열어 평가금액·원금·항목을 수정할 수 있습니다.</span>
-    <button type="button" class="btn btn-primary" id="btnQuickOpenLedger" style="font-size:12px;padding:5px 11px">📋 정밀 원장 편집 열기</button>
+    <span><b>편집 모드</b> · 항목을 누르거나 전체 원장에서 수정하세요</span>
+    <button type="button" class="btn btn-primary" id="btnQuickOpenLedger" style="padding:6px 12px">전체 원장 편집</button>
   </div>` : ''}
 
   <section class="wealth-hero">
     <div class="wh-main">
-      <div class="wh-kicker">${who ? `${esc(who)} 순자산` : '부부 통합 순자산'}</div>
-      <div class="wh-val" title="정확한 순자산: ${esc(M.won(netWorth))}">${M.eokMan(netWorth)}</div>
-      <div class="wh-sub">총자산 ${M.eokMan(total.value)} − 총대출 ${M.eokMan(loanSum.balance)}</div>
+      <div class="wh-kicker">${who ? `${esc(who)} 순자산` : '순자산'}</div>
+      <div class="wh-val" title="${esc(M.won(netWorth))}">${M.eokMan(netWorth)}</div>
+      <div class="wh-sub">총자산 ${M.eokMan(total.value)} − 대출 ${M.eokMan(loanSum.balance)}</div>
     </div>
     <div class="wh-box">
       <div class="wh-box-top">
-        <div class="wh-kicker">금융·투자 자산</div>
+        <div class="wh-kicker">금융 · 투자</div>
         <span class="wh-rate-badge ${fin.profit >= 0 ? 'up' : 'dn'}">${fin.rate ? `${fin.rate >= 0 ? '+' : ''}${M.pct(fin.rate)}` : '0.0%'}</span>
       </div>
       <div class="wh-num" title="${esc(M.won(fin.value))}">${M.eokMan(fin.value)}</div>
-      <div class="wh-exact">원금 대비 ${M.eokMan(fin.profit, { sign: true })} (${M.won(fin.value)})</div>
+      <div class="wh-exact">원금 대비 ${M.eokMan(fin.profit, { sign: true })}</div>
     </div>
     <div class="wh-box">
       ${homeSummary ? `
         <div class="wh-box-top">
-          <div class="wh-kicker">부동산 자산${who ? ' (지분)' : ''}</div>
+          <div class="wh-kicker">부동산${who ? ' (지분)' : ''}</div>
           <span class="wh-rate-badge ${homeSummary.profit >= 0 ? 'up' : 'dn'}">${homeSummary.rate ? `${homeSummary.rate >= 0 ? '+' : ''}${M.pct(homeSummary.rate)}` : '0.0%'}</span>
         </div>
         <div class="wh-num" title="${esc(M.won(homeSummary.value))}">${M.eokMan(homeSummary.value)}</div>
-        <div class="wh-exact">매입가 대비 ${M.eokMan(homeSummary.profit, { sign: true })} (매입 ${M.eokMan(homeSummary.principal)})</div>
+        <div class="wh-exact">매입가 대비 ${M.eokMan(homeSummary.profit, { sign: true })}</div>
       ` : `
-        <div class="wh-kicker">총 투입 원금 합계</div>
+        <div class="wh-kicker">투입 원금</div>
         <div class="wh-num">${M.eokMan(total.principal)}</div>
-        <div class="wh-exact">누적 손익 ${M.eokMan(total.profit, { sign: true })}</div>
+        <div class="wh-exact">손익 ${M.eokMan(total.profit, { sign: true })}</div>
       `}
     </div>
   </section>
 
   ${jbSpotlightHtml}
 
-  ${activeSecondary.length ? `<div class="grid assets" style="margin-bottom:12px">
-    ${activeSecondary.map((o) => tile(o.label, o)).join('')}
+  ${activeSecondary.length ? `<div class="card">
+    <div class="card-head" style="margin-bottom:8px">
+      <h2>보유 자산</h2>
+    </div>
+    <div class="asset-list-grid">
+      ${activeSecondary.map((o) => assetRowHtml(o.label, o)).join('')}
+    </div>
   </div>` : ''}
 
   ${soldStripHtml}
 
-  <div class="menu-grid" style="margin-top:4px">
-    <button type="button" class="menu-tile" id="menuOpenDca">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🧮</div>
-        <div>
-          <div class="menu-tile-title">물타기 · 반등 시뮬레이터</div>
-          <div class="menu-tile-sub">실시간 기준가 연동 추가매수 수익률 예측</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuOpenInvestChart">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📊</div>
-        <div>
-          <div class="menu-tile-title">자산별 원금 · 평가 그래프</div>
-          <div class="menu-tile-sub">전체 포트폴리오 비교 막대 차트</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuOpenLedger">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📋</div>
-        <div>
-          <div class="menu-tile-title">1원 단위 보유자산 원장${editable() ? ' (편집)' : ''}</div>
-          <div class="menu-tile-sub">${totalLedgerCount}개 전체 자산 정밀 금액 · 추가/수정</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuOpenFlows">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">💸</div>
-        <div>
-          <div class="menu-tile-title">원금 입금 · 출금 아카이브</div>
-          <div class="menu-tile-sub">순투입 원금 산출 내역 ${totalFlowCount}건</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
+  <div class="action-strip">
+    ${actionPillHtml('menuOpenDca', SVG.calc, '물타기 계산기')}
+    ${actionPillHtml('menuOpenInvestChart', SVG.chart, '원금·평가 차트')}
+    ${actionPillHtml('menuOpenLedger', SVG.list, `전체 자산 원장${editable() ? ' (편집)' : ''}`)}
+    ${actionPillHtml('menuOpenFlows', SVG.flow, '입출금 기록')}
   </div>`;
 }
 
@@ -987,6 +1010,8 @@ function mountInvest() {
   if (btnQuickLedger) btnQuickLedger.onclick = () => openAssetLedgerModal();
   const btnFlows = document.getElementById('menuOpenFlows');
   if (btnFlows) btnFlows.onclick = () => openFlowsModal();
+  const jbCash = document.getElementById('jbCashOpenLedger');
+  if (jbCash) jbCash.onclick = () => openAssetLedgerModal();
 
   mountLiveMarketControls();
 }
@@ -1581,18 +1606,18 @@ export function spendView() {
 
   const subBar = `<div class="subnav-bar">
     <div class="subnav" role="tablist">
-      <button type="button" data-spend-sub="trend" class="${sub === 'trend' ? 'is-active' : ''}">📊 소비 · 카드 요약</button>
-      <button type="button" data-spend-sub="archive" class="${sub === 'archive' ? 'is-active' : ''}">🗂️ 내역 아카이브</button>
+      <button type="button" data-spend-sub="trend" class="${sub === 'trend' ? 'is-active' : ''}">소비 요약</button>
+      <button type="button" data-spend-sub="archive" class="${sub === 'archive' ? 'is-active' : ''}">내역 조회</button>
     </div>
     <div class="btn-row">
-      <button type="button" class="btn btn-primary" id="btnOpenCardPerf" style="font-size:12.5px;padding:6px 12px">🎯 기간별 카드 실적</button>
+      <button type="button" class="btn btn-primary" id="btnOpenCardPerf">카드 실적 계산</button>
       ${sub === 'trend' ? `
         <div class="month-bar">
           <button type="button" id="spPrevMo" ${curIdx <= 0 ? 'disabled' : ''} aria-label="이전 달">‹</button>
           <select id="monthPick" aria-label="기준 월">${mos.map((m) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${m}</option>`).join('')}</select>
           <button type="button" id="spNextMo" ${curIdx >= mos.length - 1 ? 'disabled' : ''} aria-label="다음 달">›</button>
         </div>
-      ` : `<button type="button" class="btn" id="btnAddManualTx" style="font-size:12.5px;padding:6px 11px">+ 수기 추가</button>`}
+      ` : `<button type="button" class="btn" id="btnAddManualTx">+ 수기 추가</button>`}
     </div>
   </div>`;
 
@@ -1620,152 +1645,126 @@ function spendTrendHtml(cur, mos) {
   // 선택 월(cur)에 실제 사용액이 있거나 최근 주력인 카드 리스트
   const sortedCards = [...cardTrends.cards].sort((a, b) => (b.lastAmt - a.lastAmt) || (b.recentSum - a.recentSum));
 
-  const cardRowsHtml = sortedCards.map((c) => {
+  const renderCardRow = (c) => {
     const goals = state.ui.cardGoals || {};
     const isAnnual = /본보이|메리어트|프레스티지/i.test(c.name || '');
     const goal = Number(goals[c.id]) || (isAnnual ? 12000000 : (/현대|아멕스|Platinum/i.test(c.name) ? 500000 : (/EV|신한/i.test(c.name) ? 300000 : 0)));
     const refAmt = isAnnual ? c.yearTotal : c.lastAmt;
     const pct = goal > 0 ? Math.min(100, Math.round((refAmt / goal) * 100)) : 0;
-    const brandChar = /본보이|삼성/.test(c.name) ? 'S' : /현대|아멕스/i.test(c.name) ? 'H' : /신한|EV/i.test(c.name) ? 'E' : '💳';
+    const brandTag = /본보이|삼성/.test(c.name) ? ['삼성', 'navy']
+      : /현대|아멕스/i.test(c.name) ? ['현대', 'slate']
+      : /신한|EV/i.test(c.name) ? ['신한', 'blue']
+      : ['카드', 'slate'];
+    const subParts = [`(${M.userName(c.owner)})`];
+    if (goal > 0) subParts.push(`${isAnnual ? '연간' : '월'} 실적 ${pct}%`);
+    else if (c.avg > 0) subParts.push(`월평균 ${M.eokMan(c.avg)}`);
     return `<button type="button" class="bank-row" data-open-cardperf="${esc(c.id)}">
       <div class="bank-row-left">
-        <div class="bank-ico ${c.lastAmt > 0 ? '' : 'muted'}">${brandChar}</div>
+        <div class="brand-ava sm tone-${brandTag[1]}">${brandTag[0]}</div>
         <div class="bank-title-wrap">
-          <div class="bank-title">
-            <span>${esc(c.shortName)}</span>
-            <span class="chip">${esc(M.userName(c.owner))}</span>
-            ${goal > 0 ? `<span class="badge ${refAmt >= goal ? 'badge-good' : 'badge-muted'}">${isAnnual ? '연간' : '월'} 목표 ${M.eokMan(goal)} 중 ${pct}%</span>` : ''}
-          </div>
-          <div class="bank-desc">최근 ${cardTrends.yearMonthCount}개월 누적 ${M.eokMan(c.yearTotal)} · 월평균 ${M.eokMan(c.avg)} · 눌러서 기간별 실적 조회</div>
+          <div class="bank-title"><span>${esc(c.shortName)}</span></div>
+          <div class="bank-desc">${esc(subParts.join(' · '))}</div>
         </div>
       </div>
       <div class="bank-row-right">
-        <div>
-          <div class="bank-amt">${c.lastAmt ? M.eokMan(c.lastAmt) : '0원'}</div>
-          <div class="bank-amt-sub">${monthLabel(cur)} 이용액</div>
-        </div>
+        <div class="bank-amt">${c.lastAmt ? M.eokMan(c.lastAmt) : '0원'}</div>
         <span class="bank-chev">›</span>
       </div>
     </button>`;
-  }).join('');
+  };
+
+  const usedCards = sortedCards.filter((c) => c.lastAmt > 0);
+  const unusedCards = sortedCards.filter((c) => c.lastAmt <= 0);
+  const shownCards = usedCards.length ? usedCards : sortedCards;
 
   const topCatRowsHtml = topCats.length ? topCats.map((c, idx) => {
     const sharePct = spend > 0 ? Math.round((c.amount / spend) * 100) : 0;
     const barW = Math.max(4, Math.round((c.amount / maxCatAmt) * 100));
     return `<button type="button" class="bank-row" data-drill-cat="${esc(c.id)}" style="padding:10px 8px">
       <div class="bank-row-left">
-        <div class="bank-ico ${c.major === '고정비' ? 'muted' : ''}" style="width:32px;height:32px;font-size:13px">${idx + 1}</div>
+        <div class="brand-ava sm" style="width:28px;height:28px;border-radius:9px;font-size:12px">${idx + 1}</div>
         <div class="bank-title-wrap">
           <div class="bank-title" style="font-size:14px">
             <span>${esc(c.name)}</span>
-            <span class="muted" style="font-size:11.5px;font-weight:600">${c.major} · ${sharePct}%</span>
+            <span class="muted" style="font-size:12px;font-weight:600">${sharePct}%</span>
           </div>
           <div class="mini-bar" style="margin-top:5px"><i style="width:${barW}%;background:${c.major === '고정비' ? 'var(--series-1)' : 'var(--series-2)'}"></i></div>
         </div>
       </div>
       <div class="bank-row-right">
-        <div>
-          <div class="bank-amt" style="font-size:15.5px" title="${esc(M.won(c.amount))}">${M.eokMan(c.amount)}</div>
-          <div class="bank-amt-sub">${M.won(c.amount)}</div>
-        </div>
+        <div class="bank-amt" style="font-size:15.5px" title="${esc(M.won(c.amount))}">${M.eokMan(c.amount)}</div>
         <span class="bank-chev">›</span>
       </div>
     </button>`;
   }).join('') : '<p class="muted">이번 달 소비 내역이 없습니다.</p>';
 
+  const fixedShare = spend > 0 ? Math.round((row.고정비 / spend) * 100) : 0;
+  const varShare = spend > 0 ? 100 - fixedShare : 0;
+
   return `
-  <div class="grid" style="margin-bottom:14px">
+  <div class="grid" style="margin-bottom:16px">
     <div class="tile tap" data-drill-tile="all_spend" role="button" tabindex="0">
-      <div class="label">${monthLabel(cur)} 일상 소비</div>
+      <div class="label">${monthLabel(cur)} 소비</div>
       <div class="value" title="${esc(M.won(spend))}">${M.eokMan(spend)}</div>
-      <div class="sub ${diff > 0 ? 'neg' : 'pos'}">${avgSpend ? `직전 평균 대비 ${diff > 0 ? '+' : ''}${M.eokMan(diff)}` : M.won(spend)}</div>
+      <div class="sub ${diff > 0 ? 'neg' : 'pos'}">${avgSpend ? `평균 대비 ${diff > 0 ? '+' : ''}${M.eokMan(diff)}` : ''}</div>
     </div>
     <div class="tile tap" data-drill-tile="고정비" role="button" tabindex="0">
-      <div class="label">고정비 ›</div>
+      <div class="label">고정비</div>
       <div class="value" title="${esc(M.won(row.고정비))}">${M.eokMan(row.고정비)}</div>
-      <div class="sub">대출이자·보험·통신·구독</div>
+      <div class="sub">비중 ${fixedShare}%</div>
     </div>
     <div class="tile tap" data-drill-tile="변동비" role="button" tabindex="0">
-      <div class="label">변동비 ›</div>
+      <div class="label">변동비</div>
       <div class="value" title="${esc(M.won(row.변동비))}">${M.eokMan(row.변동비)}</div>
-      <div class="sub">식비·쇼핑·차량·육아</div>
+      <div class="sub">비중 ${varShare}%</div>
     </div>
     <div class="tile tap" data-drill-tile="income" role="button" tabindex="0">
-      <div class="label">정기 수입 ›</div>
+      <div class="label">정기 수입</div>
       <div class="value" title="${esc(M.won(row.incomeMain))}">${M.eokMan(row.incomeMain)}</div>
-      <div class="sub ${row.incomeMain - spend >= 0 ? 'pos' : 'neg'}">잉여 ${M.eokMan(row.incomeMain - spend, { sign: true })}${row.income - row.incomeMain ? ` · 일회성 +${M.eokMan(row.income - row.incomeMain)}` : ''}</div>
+      <div class="sub ${row.incomeMain - spend >= 0 ? 'pos' : 'neg'}">잉여 ${M.eokMan(row.incomeMain - spend, { sign: true })}</div>
     </div>
   </div>
 
-  ${onceSum > 0 ? `<div class="sold-strip" style="margin-bottom:12px">
-    <div><span class="badge badge-warn" style="margin-right:6px">일회성 분리</span><b>${monthLabel(cur)} 일회성 큰 지출 ${M.eokMan(onceSum)}</b> <span class="muted">(${M.won(onceSum)} · 월 평균 왜곡 방지를 위해 별도 분리됨)</span></div>
-    <button type="button" class="chip tap-chip" data-drill-major="일회성">내역 보기 ›</button>
+  ${onceSum > 0 ? `<div class="sold-strip">
+    <div><span class="badge badge-warn" style="margin-right:6px">일회성</span><b>${monthLabel(cur)} 큰 지출 ${M.eokMan(onceSum)}</b></div>
+    <button type="button" class="chip tap-chip" data-drill-major="일회성">내역 ›</button>
   </div>` : ''}
 
   ${sortedCards.length ? `
   <div class="card">
-    <div class="card-head">
-      <div>
-        <h2>내 카드 이용액 · 실적 조회</h2>
-        <div class="muted">카드를 누르면 원하는 기간(발급일~오늘, 전월 등)의 결제 총액과 연회비·세금 제외 실적을 계산합니다</div>
-      </div>
-      <div class="btn-row">
-        <button type="button" class="btn" id="btnOpenCard6Mo" style="font-size:12.5px;padding:6px 11px">📊 6개월 카드 추세 표·그래프</button>
-      </div>
+    <div class="card-head" style="margin-bottom:6px">
+      <h2>카드별 이용액</h2>
+      <button type="button" class="btn btn-quiet" id="btnOpenCard6Mo">6개월 추이 ›</button>
     </div>
-    <div class="bank-list">${cardRowsHtml}</div>
+    <div class="bank-list">${shownCards.map(renderCardRow).join('')}</div>
+    ${usedCards.length && unusedCards.length ? `
+      <details class="more" style="margin-top:6px">
+        <summary class="muted" style="font-size:12px">이번 달 미사용 카드 ${unusedCards.length}장</summary>
+        <div class="bank-list" style="margin-top:4px">${unusedCards.map(renderCardRow).join('')}</div>
+      </details>
+    ` : ''}
   </div>` : ''}
 
-  <div class="row-2" style="align-items:stretch;margin-bottom:14px">
-    <div class="card" style="margin-bottom:0;display:flex;flex-direction:column;justify-content:space-between">
-      <div>
-        <div class="card-head">
-          <h2>월별 소비 · 수입 추세</h2>
-          <span class="muted">막대 클릭 시 내역 이동</span>
-        </div>
-        <div class="chart-box" style="height:260px"><canvas id="chartMonthly"></canvas></div>
+  <div class="row-2" style="align-items:stretch;margin-bottom:16px">
+    <div class="card" style="margin-bottom:0">
+      <div class="card-head">
+        <h2>월별 추세</h2>
       </div>
+      <div class="chart-box" style="height:260px"><canvas id="chartMonthly"></canvas></div>
     </div>
     <div class="card" style="margin-bottom:0">
       <div class="card-head">
-        <h2>${monthLabel(cur)} 주요 지출 TOP 6</h2>
-        <button type="button" class="btn btn-quiet" id="btnOpenAllCatChart" style="font-size:12px;padding:5px 10px">전체 차트 (${catRows.length}) ›</button>
+        <h2>${monthLabel(cur)} 지출 TOP 6</h2>
+        <button type="button" class="btn btn-quiet" id="btnOpenAllCatChart">전체 (${catRows.length}) ›</button>
       </div>
       <div class="bank-list">${topCatRowsHtml}</div>
     </div>
   </div>
 
-  <div class="menu-grid">
-    <button type="button" class="menu-tile" id="menuCardPerf">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🎯</div>
-        <div>
-          <div class="menu-tile-title">기간별 카드 실적 계산기</div>
-          <div class="menu-tile-sub">임의 날짜 구간 · 연회비/세금 제외 토글</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuCard6Mo">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">💳</div>
-        <div>
-          <div class="menu-tile-title">카드별 6개월 사용량 비교</div>
-          <div class="menu-tile-sub">월별 추세 그래프 및 전체 카드 비교표</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuMonthReport">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📄</div>
-        <div>
-          <div class="menu-tile-title">${monthLabel(cur)} 증감 · 정기구독 점검</div>
-          <div class="menu-tile-sub">전월 대비 증감, 반복 구독, 요약문 복사</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
+  <div class="action-strip">
+    ${actionPillHtml('menuCardPerf', SVG.calc, '기간별 카드 실적 계산기')}
+    ${actionPillHtml('menuCard6Mo', SVG.trend, '카드별 6개월 사용 추이')}
+    ${actionPillHtml('menuMonthReport', SVG.doc, `${monthLabel(cur)} 증감 · 정기구독 점검`)}
   </div>`;
 }
 
@@ -2709,12 +2708,12 @@ export function loanInsView() {
 
   const bar = `<div class="subnav-bar">
     <div class="subnav" role="tablist">
-      <button type="button" data-li-sub="loan" class="${sub === 'loan' ? 'is-active' : ''}">🏦 대출 (${M.eokMan(ls.balance)})</button>
-      <button type="button" data-li-sub="insurance" class="${sub === 'insurance' ? 'is-active' : ''}">🛡️ 보험 (월 ${M.eokMan(ins.monthly)})</button>
+      <button type="button" data-li-sub="loan" class="${sub === 'loan' ? 'is-active' : ''}">대출 (${M.eokMan(ls.balance)})</button>
+      <button type="button" data-li-sub="insurance" class="${sub === 'insurance' ? 'is-active' : ''}">보험 (월 ${M.eokMan(ins.monthly)})</button>
     </div>
     ${sub === 'loan'
-      ? '<button type="button" class="btn btn-primary" id="btnTopPrepay" style="font-size:12.5px;padding:6px 12px">🧮 중도상환 계산기</button>'
-      : '<button type="button" class="btn" id="btnTopInsArchive" style="font-size:12.5px;padding:6px 12px">🧾 전체 납입 내역</button>'}
+      ? '<button type="button" class="btn btn-primary" id="btnTopPrepay">중도상환 계산</button>'
+      : '<button type="button" class="btn" id="btnTopInsArchive">전체 납입 기록</button>'}
   </div>`;
   return bar + (sub === 'loan' ? loanViewHtml() : insuranceViewHtml());
 }
@@ -2732,124 +2731,83 @@ function loanViewHtml() {
   if (!list.length) {
     return `<div class="card">
       <h2>등록된 대출이 없습니다</h2>
-      <p class="muted">주택담보대출, 학자금 대출, 가족 차용 등을 등록하면 원금·이자 분해와 상환 곡선을 보여줍니다.</p>
       <div class="btn-row" style="margin-top:12px">
         <button class="btn btn-primary" id="btnEmptyAddLoan">+ 대출 추가</button>
       </div></div>`;
   }
   const s = M.loanSummary(list);
-  const done = s.lastEnd ? s.lastEnd.slice(0, 7).replace('-', '년 ') + '월' : '-';
+  const done = s.lastEnd ? s.lastEnd.slice(0, 7).replace('-', '.') : '-';
 
   const loanCards = list.map((l, idx) => {
     const paidPct = l.principal > 0 ? Math.max(0, Math.min(100, ((l.principal - l.balance) / l.principal) * 100)) : 0;
     const mPay = M.loanPayment(l);
+    const sp = M.splitAssetLabel(l.name, { account: l.bank });
+    const metaParts = [M.userName(l.owner), l.bank, l.endDate && `${l.endDate.slice(0, 7).replace('-', '.')} 만기`].filter(Boolean);
     return `<div class="fund-card tap" data-open-loan="${idx}" style="cursor:pointer" role="button" tabindex="0">
       <div>
         <div class="fund-top">
-          <div>
-            <div class="fund-name">${esc(l.name)}</div>
-            <div class="muted" style="font-size:12px;margin-top:2px">${esc(M.userName(l.owner))}${l.bank ? ` · ${esc(l.bank)}` : ''}${l.endDate ? ` · 만기 ${esc(l.endDate.slice(0, 7))}` : ''}</div>
+          <div class="fund-title-group">
+            <div class="brand-ava sm tone-${l.family ? 'amber' : sp.tone}">${l.family ? '가족' : esc(sp.badge)}</div>
+            <div>
+              <div class="fund-name">${esc(sp.main)}</div>
+              <div class="fund-org">(${esc(metaParts.join(' · '))})</div>
+            </div>
           </div>
           ${l.family
-            ? '<button type="button" class="badge badge-warn" data-goto-gift style="cursor:pointer">가족차용 관리 ›</button>'
-            : `<span class="badge badge-good">금리 ${l.rate}%</span>`}
+            ? '<button type="button" class="badge badge-warn" data-goto-gift style="cursor:pointer;border:0">차용 관리 ›</button>'
+            : `<span class="badge badge-good">${l.rate}%</span>`}
         </div>
-        <div class="fund-val-big" style="margin-top:8px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)}</div>
+        <div class="fund-val-big" style="margin-top:12px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)}</div>
         <div class="fund-sub-line">
-          <span>정확한 잔액 ${M.won(l.balance)}</span>
-          <span>· 월 <b>${mPay ? M.eokMan(mPay) : '0원'}</b></span>
+          <span>${mPay ? `월 ${M.eokMan(mPay)}` : '만기 상환'}</span>
+          <span>· ${paidPct.toFixed(1)}% 상환</span>
         </div>
       </div>
-      <div>
-        <div class="mini-bar" style="margin-top:8px"><i style="width:${paidPct.toFixed(1)}%"></i></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px" class="muted">
-          <span>원금 ${M.eokMan(l.principal)} 중 <b>${paidPct.toFixed(1)}%</b> 상환</span>
-          <span style="color:var(--brand);font-weight:700">상세 · 스케줄 ›</span>
-        </div>
-      </div>
+      <div class="mini-bar"><i style="width:${paidPct.toFixed(1)}%"></i></div>
     </div>`;
   }).join('');
 
   return `
   ${editable() ? `<div class="notice" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-    <span><b>편집 모드</b> · 개별 대출 카드를 누르거나 대출 원장을 열어 잔액·금리·만기를 수정할 수 있습니다.</span>
-    <button type="button" class="btn btn-primary" id="btnQuickLoanLedger" style="font-size:12px;padding:5px 11px">📋 대출 원장 편집 열기</button>
+    <span><b>편집 모드</b> · 카드를 누르거나 전체 원장에서 수정하세요</span>
+    <button type="button" class="btn btn-primary" id="btnQuickLoanLedger">대출 원장 편집</button>
   </div>` : ''}
 
-  <div class="grid" style="margin-bottom:14px">
+  <div class="grid" style="margin-bottom:16px">
     <div class="tile">
-      <div class="label">남은 총 대출 잔액</div>
+      <div class="label">총 대출 잔액</div>
       <div class="value" title="${esc(M.won(s.balance))}">${M.eokMan(s.balance)}</div>
-      <div class="sub">${M.won(s.balance)} · ${M.pct(s.paidRatio)} 상환</div>
+      <div class="sub">원금의 ${M.pct(s.paidRatio)} 상환</div>
     </div>
     <div class="tile">
-      <div class="label">매달 나가는 원리금</div>
+      <div class="label">월 상환 원리금</div>
       <div class="value" title="${esc(M.won(s.payment))}">${M.eokMan(s.payment)}</div>
-      <div class="sub">이자 ${M.eokMan(s.interestThisMonth)} + 원금 ${M.eokMan(s.principalThisMonth)}</div>
+      <div class="sub">이자 ${M.eokMan(s.interestThisMonth)} · 원금 ${M.eokMan(s.principalThisMonth)}</div>
     </div>
     <div class="tile">
-      <div class="label">잔여 총 예상 이자</div>
+      <div class="label">잔여 예상 이자</div>
       <div class="value" title="${esc(M.won(s.remainInterest))}">${M.eokMan(s.remainInterest)}</div>
-      <div class="sub">현 금리·상환 조건 유지 시</div>
+      <div class="sub">만기 유지 기준</div>
     </div>
     <div class="tile">
-      <div class="label">최종 완납 예정</div>
+      <div class="label">최종 만기</div>
       <div class="value">${done}</div>
       <div class="sub">${s.lastEnd ? `약 ${Math.max(0, Math.round(M.monthsBetween(today(), s.lastEnd) / 12))}년 남음` : '-'}</div>
     </div>
   </div>
 
   <div class="card">
-    <div class="card-head">
-      <div>
-        <h2>보유 대출 현황</h2>
-        <div class="muted">매달 원금 상환분(${M.eokMan(s.principalThisMonth)})만큼 순자산이 자동 증가합니다 · 카드를 누르면 상세 스케줄이 열립니다</div>
-      </div>
+    <div class="card-head" style="margin-bottom:4px">
+      <h2>보유 대출</h2>
     </div>
     <div class="fund-grid">${loanCards}</div>
   </div>
 
-  <div class="menu-grid">
-    <button type="button" class="menu-tile" id="menuLoanPrepay">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🧮</div>
-        <div>
-          <div class="menu-tile-title">중도상환 이자 절감 계산기</div>
-          <div class="menu-tile-sub">여유 자금 상환 시 이자·기간 단축 효과</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuLoanChart">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📉</div>
-        <div>
-          <div class="menu-tile-title">연도별 대출 잔액 감소 곡선</div>
-          <div class="menu-tile-sub">만기까지의 잔액 변화 시뮬레이션 그래프</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuLoanLedger">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📋</div>
-        <div>
-          <div class="menu-tile-title">대출 조건 전체 원장 · 추가</div>
-          <div class="menu-tile-sub">잔액·금리·만기 일괄 편집 및 신규 등록</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuLoanPaid">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🧾</div>
-        <div>
-          <div class="menu-tile-title">통장 원리금 출금 아카이브</div>
-          <div class="menu-tile-sub">최근 자동이체 상환 내역 확인</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
+  <div class="action-strip">
+    ${actionPillHtml('menuLoanPrepay', SVG.calc, '중도상환 계산기')}
+    ${actionPillHtml('menuLoanChart', SVG.trend, '연도별 잔액 감소 그래프')}
+    ${actionPillHtml('menuLoanLedger', SVG.list, '대출 조건 원장 · 추가')}
+    ${actionPillHtml('menuLoanPaid', SVG.doc, '자동이체 출금 기록')}
   </div>`;
 }
 
@@ -3212,31 +3170,37 @@ function insuranceViewHtml() {
   const activeGroups = s.groups.filter((g) => g.regular);
   const inactiveGroups = s.groups.filter((g) => !g.regular);
 
+  const insBadgeOf = (name) => {
+    if (/DB|동부/.test(name)) return ['DB', 'green'];
+    if (/현대/.test(name)) return ['현대', 'amber'];
+    if (/메리츠/.test(name)) return ['메리', 'amber'];
+    if (/삼성/.test(name)) return ['삼성', 'blue'];
+    if (/메트/.test(name)) return ['메트', 'teal'];
+    if (/예별|MG/.test(name)) return ['예별', 'indigo'];
+    return [String(name || '보험').slice(0, 2), 'slate'];
+  };
+
   const renderInsRow = (g) => {
     const idx = s.groups.indexOf(g);
     const memo = notes[g.key] || '';
     const acctTxt = g.accounts.map((a) => acctShort(a)).filter(Boolean).join(', ');
-    const badge = g.regular
-      ? '<span class="badge badge-good">월납</span>'
-      : g.transferred
-        ? '<span class="badge badge-muted">결제수단 이관</span>'
-        : '<span class="badge badge-warn">연납·수시</span>';
+    const [bTxt, bTone] = insBadgeOf(g.insurer);
+    const cleanInsName = String(g.insurer || '').replace(/\s*\(.*?\)/g, '').trim();
     return `<button type="button" class="bank-row" data-open-ins="${idx}">
       <div class="bank-row-left">
-        <div class="bank-ico ${g.regular ? 'good' : 'muted'}">🛡️</div>
+        <div class="brand-ava sm tone-${bTone}">${esc(bTxt)}</div>
         <div class="bank-title-wrap">
           <div class="bank-title">
-            <span>${esc(g.insurer)}</span>
-            <span class="chip">${esc(M.userName(g.owner))} 결제</span>
-            ${badge}
+            <span>${esc(cleanInsName)}</span>
+            <span class="muted" style="font-size:12px;font-weight:600">(${esc(M.userName(g.owner))})</span>
           </div>
-          <div class="bank-desc wrap">${memo ? esc(memo) : `${esc(acctTxt)} · 최근 12개월 ${g.months.size}회 납입 (눌러서 보장 메모 입력)`}</div>
+          <div class="bank-desc">${memo ? esc(memo) : esc(`${acctTxt} · ${g.months.size}회 납입`)}</div>
         </div>
       </div>
       <div class="bank-row-right">
         <div>
           <div class="bank-amt" title="${esc(M.won(g.lastTotal))}">${M.eokMan(g.lastTotal)}</div>
-          <div class="bank-amt-sub">${ym(g.lastMonth)} · ${M.won(g.lastTotal)}</div>
+          <div class="bank-amt-sub">${ym(g.lastMonth)}</div>
         </div>
         <span class="bank-chev">›</span>
       </div>
@@ -3244,61 +3208,34 @@ function insuranceViewHtml() {
   };
 
   return `
-  <div class="grid" style="margin-bottom:14px">
+  <div class="grid" style="margin-bottom:16px">
     <div class="tile">
       <div class="label">월 고정 보험료</div>
       <div class="value" title="${esc(M.won(s.monthly))}">${M.eokMan(s.monthly)}</div>
-      <div class="sub">정확히 ${M.won(s.monthly)} (${activeGroups.length}개 묶음)</div>
+      <div class="sub">월납 ${activeGroups.length}건 합계</div>
     </div>
     <div class="tile">
-      <div class="label">최근 12개월 총 납입</div>
+      <div class="label">최근 12개월 납입</div>
       <div class="value" title="${esc(M.won(s.total))}">${M.eokMan(s.total)}</div>
-      <div class="sub">${s.from.slice(2, 4)}.${s.from.slice(5)} ~ ${s.to.slice(2, 4)}.${s.to.slice(5)} (자동차 포함)</div>
-    </div>
-    <div class="tile">
-      <div class="label">활성 월납 보험사</div>
-      <div class="value">${new Set(activeGroups.map((g) => g.insurer)).size}곳</div>
-      <div class="sub">전체 기록 ${new Set(s.groups.map((g) => g.insurer)).size}곳</div>
+      <div class="sub">자동차 연납 포함</div>
     </div>
     ${saving.length ? `<div class="tile">
-      <div class="label">변액·저축성 적립금</div>
+      <div class="label">변액 적립금</div>
       <div class="value" title="${esc(M.won(savingSum))}">${M.eokMan(savingSum)}</div>
-      <div class="sub">${saving.map((o) => esc(M.shortAssetTitle(o.a.name))).join(', ')}</div>
+      <div class="sub">메트라이프</div>
     </div>` : ''}
   </div>
 
   <div class="card">
-    <div class="card-head">
-      <div>
-        <h2>내 월납 보험 포트폴리오</h2>
-        <div class="muted">항목을 누르면 보장 특약·만기 메모를 수정하고 회차별 결제 내역을 확인합니다</div>
-      </div>
+    <div class="card-head" style="margin-bottom:6px">
+      <h2>월납 보험</h2>
     </div>
     <div class="bank-list">${(activeGroups.length ? activeGroups : s.groups).map(renderInsRow).join('')}</div>
   </div>
 
-  <div class="menu-grid">
-    ${inactiveGroups.length ? `
-    <button type="button" class="menu-tile" id="menuInsInactive">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🗂️</div>
-        <div>
-          <div class="menu-tile-title">자동차 연납 · 이전 결제카드 내역</div>
-          <div class="menu-tile-sub">연납 및 본보이 이관 전 납입 묶음 ${inactiveGroups.length}건</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>` : ''}
-    <button type="button" class="menu-tile" id="menuInsArchive">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🧾</div>
-        <div>
-          <div class="menu-tile-title">보험료 결제 원본 아카이브</div>
-          <div class="menu-tile-sub">최근 12개월 전체 결제 기록 ${s.rows.length}건</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
+  <div class="action-strip">
+    ${inactiveGroups.length ? actionPillHtml('menuInsInactive', SVG.list, `연납 · 이전 카드 내역 (${inactiveGroups.length})`) : ''}
+    ${actionPillHtml('menuInsArchive', SVG.doc, `전체 결제 기록 (${s.rows.length})`)}
   </div>`;
 }
 
@@ -3526,14 +3463,9 @@ export function giftView() {
   const ymd = (d) => (d ? esc(d.replace(/-/g, '.')) : '-');
 
   const famLoanSpotlight = `<div class="card">
-    <div class="card-head">
-      <div>
-        <h2>가족 차용 세무 사후관리</h2>
-        <div class="muted">법정 적정이자율(4.6%) 기준 연간 이자 이익 1,000만원 미만 비과세 한도 및 만기·갱신 관리</div>
-      </div>
-      <div class="btn-row">
-        <button type="button" class="btn" id="btnManageFamLoan" style="font-size:12.5px;padding:6px 11px">차용 조건 편집 · 추가</button>
-      </div>
+    <div class="card-head" style="margin-bottom:4px">
+      <h2>가족 차용</h2>
+      <button type="button" class="btn btn-quiet" id="btnManageFamLoan">조건 관리 ›</button>
     </div>
     ${fl.length ? `<div class="fund-grid">${fl.map((l) => {
       const info = M.familyLoanInfo(l);
@@ -3543,24 +3475,19 @@ export function giftView() {
           <div class="fund-top">
             <div>
               <div class="fund-name">${esc(uname(l.owner))} ← ${esc(l.lender || '-')} (${esc(l.lenderRelation || '')})</div>
-              <div class="muted" style="font-size:12px;margin-top:2px">약정 ${ymd(l.startDate)} ~ ${ymd(l.endDate)} · 확정일자 ${ymd(l.confirmedDate)}</div>
+              <div class="fund-org">(${ymd(l.startDate)} ~ ${ymd(l.endDate)} · 무이자)</div>
             </div>
-            <span class="badge ${info.taxable ? 'badge-bad' : 'badge-good'}">${info.taxable ? '과세 주의' : '증여의제 비대상'}</span>
+            <span class="badge ${info.taxable ? 'badge-bad' : 'badge-good'}">${info.taxable ? '과세 주의' : '비과세 범위'}</span>
           </div>
-          <div class="fund-val-big" style="margin-top:8px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)} <span class="muted" style="font-size:13px;font-weight:650">(이율 ${Number(l.rate) || 0}%)</span></div>
+          <div class="fund-val-big" style="margin-top:12px" title="${esc(M.won(l.balance))}">${M.eokMan(l.balance)}</div>
           <div class="fund-sub-line">
-            <span>연 무이자 이익 <b>${M.eokMan(info.benefit)}</b> / 비과세 상한 1,000만원 (${ratio}%)</span>
+            <span>연 이익 ${M.eokMan(info.benefit)} (한도의 ${ratio}%)</span>
+            ${l.renewPlan ? `<span>· 갱신 ${ymd(l.renewPlan)} (${dday(info.toRenew)})</span>` : ''}
           </div>
         </div>
-        <div>
-          <div class="mini-bar" style="margin-top:8px"><i style="width:${ratio}%;background:${info.taxable ? 'var(--bad)' : 'var(--good)'}"></i></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:7px;font-size:12px;gap:6px;flex-wrap:wrap">
-            <span class="muted">${esc(l.memo || '증빙자료 폴더 보관됨')}</span>
-            ${l.renewPlan ? `<span class="badge badge-warn">갱신 ${ymd(l.renewPlan)} (${dday(info.toRenew)})</span>` : `<span class="badge">만기 ${dday(info.toEnd)}</span>`}
-          </div>
-        </div>
+        <div class="mini-bar"><i style="width:${ratio}%;background:${info.taxable ? 'var(--bad)' : 'var(--good)'}"></i></div>
       </div>`;
-    }).join('')}</div>` : '<p class="muted">현재 유지 중인 가족 차용 내역이 없습니다.</p>'}
+    }).join('')}</div>` : '<p class="muted">유지 중인 가족 차용이 없습니다.</p>'}
   </div>`;
 
   const groupCardsHtml = groups.map((o, idx) => {
@@ -3572,106 +3499,77 @@ export function giftView() {
         <div class="fund-top">
           <div>
             <div class="fund-name">${esc(uname(o.receiver))} ← ${esc(o.givers.join('·'))}</div>
-            <div class="muted" style="font-size:12px;margin-top:2px">${isDirect ? '직계존속 부·모 합산' : `${esc(o.relation)} 별도 합산`} · 신고 ${o.items.length}건</div>
+            <div class="fund-org">(${isDirect ? '직계 합산' : `${esc(o.relation)} 별도`} · ${o.items.length}건)</div>
           </div>
-          <span class="badge badge-good">${pctText(o.bracket.rate)} 세율 구간</span>
+          <span class="badge badge-good">${pctText(o.bracket.rate)} 구간</span>
         </div>
-        <div style="margin-top:8px">
-          <div class="muted" style="font-size:11.5px;font-weight:650">${pctText(o.bracket.rate)} 구간 잔여 한도</div>
-          <div class="fund-val-big pos" title="${esc(o.bracket.room == null ? '-' : M.won(o.bracket.room))}">${o.bracket.room == null ? '상한 없음' : M.eokMan(o.bracket.room)}</div>
+        <div style="margin-top:10px">
+          <div class="muted" style="font-size:12px">구간 잔여 한도</div>
+          <div class="fund-val-big pos" style="margin-top:2px" title="${esc(o.bracket.room == null ? '-' : M.won(o.bracket.room))}">${o.bracket.room == null ? '상한 없음' : M.eokMan(o.bracket.room)}</div>
         </div>
         <div class="fund-sub-line">
-          <span>10년 합산 <b>${M.eokMan(o.window)}</b></span>
-          <span>· 과세표준 ${M.eokMan(o.base)}</span>
+          <span>10년 합산 ${M.eokMan(o.window)}</span>
+          ${o.nextDrop ? `<span>· 제외 예정 ${esc(o.nextDrop.date.slice(0, 7).replace('-', '.'))}</span>` : ''}
         </div>
       </div>
-      <div>
-        <div class="mini-bar" style="margin-top:8px"><i style="width:${pctUsed}%"></i></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:11.5px" class="muted">
-          <span>${o.nextDrop ? `최초 합산제외 ${esc(o.nextDrop.date.replace(/-/g, '.'))} (${M.eokMan(o.nextDrop.amount)})` : '10년 내 합산 제외 예정 없음'}</span>
-          <span style="color:var(--brand);font-weight:700">내역 ›</span>
-        </div>
-      </div>
+      <div class="mini-bar"><i style="width:${pctUsed}%"></i></div>
     </div>`;
   }).join('');
 
   return `
-  <div class="subnav-bar" style="margin-bottom:12px">
+  <div class="subnav-bar">
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-      ${st.count ? `<select id="giftGiver" aria-label="증여자 필터" style="width:auto;margin:0;padding:6px 10px;font-size:13px;font-weight:650">
+      ${st.count ? `<select id="giftGiver" aria-label="증여자 필터" style="width:auto;margin:0;padding:7px 12px;font-size:13.5px;font-weight:700">
         <option value="all">전체 증여자 (${rows.length}건)</option>
         ${givers.map((n) => `<option value="${esc(n)}" ${n === giver ? 'selected' : ''}>${esc(n)} (${esc(relOf(n))})</option>`).join('')}
       </select>` : ''}
-      <span class="chip">자료/증여증빙자료 원본 보관됨</span>
     </div>
     <div class="btn-row">
-      <button type="button" class="btn btn-primary" id="btnTopGiftSim" style="font-size:12.5px;padding:6px 12px">🧮 증여세 계산기</button>
-      <button type="button" class="btn" id="btnTopGiftLedger" style="font-size:12.5px;padding:6px 12px">📜 신고 원장 (${shown.length})</button>
+      <button type="button" class="btn btn-primary" id="btnTopGiftSim">증여세 계산기</button>
+      <button type="button" class="btn" id="btnTopGiftLedger">신고 원장 (${shown.length})</button>
     </div>
   </div>
 
   ${st.count ? `
-  <div class="grid" style="margin-bottom:14px">
+  <div class="grid" style="margin-bottom:16px">
     <div class="tile">
-      <div class="label">신고 증여재산 합계${giver === 'all' ? '' : ` · ${esc(giver)}`}</div>
+      <div class="label">신고 증여 합계${giver === 'all' ? '' : ` · ${esc(giver)}`}</div>
       <div class="value" title="${esc(M.won(tot.total))}">${M.eokMan(tot.total)}</div>
-      <div class="sub">${M.won(tot.total)} (${tot.count}건)</div>
+      <div class="sub">총 ${tot.count}건 신고</div>
     </div>
     <div class="tile">
-      <div class="label">납부 증여세 합계</div>
+      <div class="label">납부 증여세</div>
       <div class="value" title="${esc(M.won(tot.paid))}">${M.eokMan(tot.paid)}</div>
-      <div class="sub">${M.won(tot.paid)} · 평균 실효세율 ${M.pct(tot.rate)}</div>
+      <div class="sub">실효세율 ${M.pct(tot.rate)}</div>
     </div>
     ${byRecv.length > 1 ? byRecv.map((r) => `<div class="tile">
-      <div class="label">${esc(uname(r.id))} 누적 수증</div>
+      <div class="label">${esc(uname(r.id))} 수증</div>
       <div class="value" title="${esc(M.won(r.total))}">${M.eokMan(r.total)}</div>
-      <div class="sub">세액 ${M.eokMan(r.paid)} (${r.count}건 · ${M.pct(r.rate)})</div>
+      <div class="sub">세액 ${M.eokMan(r.paid)}</div>
     </div>`).join('') : ''}
-  </div>` : `<div class="card"><h2>등록된 증여 신고 내역이 없습니다</h2>
-    <p class="muted">아래 신고 원장·PDF 대조 메뉴에서 국세청 신고서 PDF나 증여 JSON을 불러올 수 있습니다.</p></div>`}
+  </div>` : `<div class="card"><h2>등록된 증여 내역이 없습니다</h2></div>`}
 
   ${famLoanSpotlight}
 
   ${st.count ? `
   <div class="card">
-    <div class="card-head">
-      <div>
-        <h2>증여자 그룹별 10년 합산 · 세율 구간 잔여 한도</h2>
-        <div class="muted">${todayIso} 기준 · 20% 구간 내 추가 수증 시 신고세액공제(3%) 반영 실효세율은 19.4%입니다 · 카드를 누르면 신고 이력을 봅니다</div>
-      </div>
+    <div class="card-head" style="margin-bottom:4px">
+      <h2>10년 합산 · 세율 구간 잔여 한도</h2>
     </div>
     <div class="fund-grid">${groupCardsHtml}</div>
-    <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px">
-      ${st.receivers.map((r) => `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
-        <b style="min-width:52px">${esc(uname(r.id))} 공제</b>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:8px 18px">
+      ${st.receivers.map((r) => `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px">
+        <b>${esc(uname(r.id))} 공제</b>
         ${dedBadge('직계 5천만', r.direct, M.GIFT_RULES.limits.direct)}
         ${dedBadge('혼인·출산 1억', r.birth, M.GIFT_RULES.limits.birth)}
-        ${dedBadge('기타친족 1천만', r.other, M.GIFT_RULES.limits.other)}
+        ${dedBadge('기타 1천만', r.other, M.GIFT_RULES.limits.other)}
       </div>`).join('')}
     </div>
   </div>` : ''}
 
-  <div class="menu-grid">
-    <button type="button" class="menu-tile" id="menuGiftSim">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">🧮</div>
-        <div>
-          <div class="menu-tile-title">신규 증여 예상 세액 시뮬레이터</div>
-          <div class="menu-tile-sub">10년 합산·기납부세액 반영 예상 증여세 계산</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
-    <button type="button" class="menu-tile" id="menuGiftLedger">
-      <div class="menu-tile-left">
-        <div class="menu-tile-ico">📜</div>
-        <div>
-          <div class="menu-tile-title">국세청 신고 확정 원장 (${shown.length}건)</div>
-          <div class="menu-tile-sub">1원 단위 신고 원장 · 홈택스 신고서 PDF 대조</div>
-        </div>
-      </div>
-      <span class="bank-chev">›</span>
-    </button>
+  <div class="action-strip">
+    ${actionPillHtml('menuGiftSim', SVG.calc, '추가 증여 예상 세액 계산')}
+    ${actionPillHtml('menuGiftLedger', SVG.doc, `국세청 신고 원장 · PDF 대조 (${shown.length})`)}
   </div>`;
 }
 
@@ -4029,11 +3927,11 @@ export function manageView() {
 
   const bar = `<div class="subnav-bar">
     <div class="subnav" role="tablist">
-      <button type="button" data-mg-sub="monthly" class="${sub === 'monthly' ? 'is-active' : ''}">⚡ 월말 업로드</button>
-      <button type="button" data-mg-sub="memo" class="${sub === 'memo' ? 'is-active' : ''}">📝 부부 메모${memoCnt ? ` (${memoCnt})` : ''}</button>
-      <button type="button" data-mg-sub="settings" class="${sub === 'settings' ? 'is-active' : ''}">⚙️ 동기화·설정</button>
+      <button type="button" data-mg-sub="monthly" class="${sub === 'monthly' ? 'is-active' : ''}">월말 업로드</button>
+      <button type="button" data-mg-sub="memo" class="${sub === 'memo' ? 'is-active' : ''}">메모${memoCnt ? ` (${memoCnt})` : ''}</button>
+      <button type="button" data-mg-sub="settings" class="${sub === 'settings' ? 'is-active' : ''}">동기화 · 설정</button>
     </div>
-    <span class="badge ${permOn ? 'badge-good' : 'badge-muted'}">${permOn ? '영구 동기화 활성' : (gd.drive.fileId ? '드라이브 연결됨' : '오프라인/로컬')}</span>
+    <span class="badge ${permOn ? 'badge-good' : 'badge-muted'}">${permOn ? '영구 동기화' : (gd.drive.fileId ? '드라이브 연결' : '로컬 저장')}</span>
   </div>`;
 
   if (sub === 'memo') return bar + memoViewHtml();
@@ -4372,11 +4270,11 @@ function monthlyViewHtml() {
 
   return `
   <div class="card">
-    <div class="card-head">
-      <h2>⚡ 마이데이터 엑셀 · 자산 캡처 일괄 자동 업데이트</h2>
-      <span class="badge ${gd.isPermanentMode() ? 'badge-good' : 'badge-muted'}">${esc(folder)} 자동 보관</span>
+    <div class="card-head" style="margin-bottom:6px">
+      <h2>엑셀 · 캡처 일괄 업데이트</h2>
+      <span class="badge ${gd.isPermanentMode() ? 'badge-good' : 'badge-muted'}">${esc(folder)} 보관</span>
     </div>
-    <p class="muted">마이데이터 통합 엑셀(.xls)과 자산·부동산·대출 캡처 사진(.png/.jpg)을 한꺼번에 선택하세요. 반영 전 인식된 숫자를 표에서 검토·수기 수정할 수 있고 구글 드라이브 <b>${esc(folder)}</b> 폴더에 원본까지 자동 아카이빙됩니다.</p>
+    <p class="muted" style="margin-top:0">마이데이터 엑셀(.xls)과 자산·대출 캡처 이미지를 함께 올리면 검토 후 자동 반영·보관됩니다.</p>
     <div class="filters" style="margin-top:12px;margin-bottom:0">
       <label class="field" style="max-width:170px">대상 사용자
         <select id="batchOwner">
@@ -4385,7 +4283,7 @@ function monthlyViewHtml() {
       </label>
       <div style="flex:2 1 240px">
         <label class="btn btn-primary" style="display:inline-block;text-align:center;width:100%;padding:11px 16px">
-          📂 엑셀 + 캡처 사진 한꺼번에 선택하기
+          엑셀 · 캡처 파일 선택
           <input type="file" id="smartBatchFiles" accept=".xls,.xlsx,.csv,.pdf,image/*" multiple hidden>
         </label>
       </div>
@@ -4393,16 +4291,21 @@ function monthlyViewHtml() {
     <div id="smartBatchOut"></div>
   </div>
 
-  <div class="card">
-    <div class="cal-head">
+  <details class="card fold">
+    <summary>
+      <div>
+        <h2>${y}년 ${m}월 항목별 수기 업데이트 (${done}/${counted.length})</h2>
+      </div>
+      <span class="muted">펼치기</span>
+    </summary>
+    <div class="cal-head" style="margin-top:4px">
       <button class="btn btn-quiet" id="chkPrev" aria-label="이전 달">‹</button>
-      <div class="cal-title"><b>${y}년 ${m}월 아카이브 체크리스트</b><span class="muted">${counted.length}개 항목 중 ${done}개 완료</span></div>
+      <div class="cal-title"><b>${y}년 ${m}월</b></div>
       <button class="btn btn-quiet" id="chkNext" aria-label="다음 달">›</button>
     </div>
-    <div class="progress"><i style="width:${counted.length ? (done / counted.length) * 100 : 0}%"></i></div>
-  </div>
-
-  ${items.map(itemHtml).join('')}
+    <div class="progress" style="margin-bottom:14px"><i style="width:${counted.length ? (done / counted.length) * 100 : 0}%"></i></div>
+    ${items.map(itemHtml).join('')}
+  </details>
   ${ed ? `<div class="card"><h2>체크리스트 항목 추가</h2>
     <div class="row-2">
       <label class="field">항목명<input id="newItemName" placeholder="예: 신규 증권계좌"></label>

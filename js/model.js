@@ -50,6 +50,62 @@ export function shortAssetTitle(raw = '') {
   s = s.replace(/^(미래에셋|신한|삼성|한국투자|한화|키움|KB|NH-Amundi)(?=[가-힣A-Za-z])/, '$1 ');
   return s.replace(/\s+/g, ' ').trim() || raw;
 }
+
+/** 자산·펀드·계좌 이름을 2단(핵심 상품명 + 기관·명의 보조줄)과 브랜드 배지로 분리 */
+export function splitAssetLabel(raw = '', { kind = '', account = '', shareNote = '' } = {}) {
+  const cleaned = shortAssetTitle(raw);
+  const parens = [];
+  let main = cleaned.replace(/\(([^)]+)\)/g, (_, inner) => {
+    parens.push(inner.trim());
+    return '';
+  }).replace(/\s+/g, ' ').trim();
+
+  // "해외주식 · 템퍼스 AI" 같은 접두 분류어는 보조줄로 이동
+  let prefixNote = '';
+  const dotParts = main.split(/\s*·\s*/);
+  if (dotParts.length === 2 && /^(해외주식|국내주식|개인연금|퇴직연금|가상자산|외화)$/.test(dotParts[0])) {
+    prefixNote = dotParts[0];
+    main = dotParts[1];
+  }
+
+  // 운용사+펀드명 분리 (예: "미래에셋 코어테크" -> main: "코어테크", org: "미래에셋")
+  let orgFromMain = '';
+  const fundMatch = main.match(/^(미래에셋|NH-Amundi|신한|한국투자|삼성|KB|한화)\s+(.{2,})$/);
+  if (fundMatch && !/아파트|은행|카드|증권/.test(fundMatch[2])) {
+    orgFromMain = fundMatch[1];
+    main = fundMatch[2].trim();
+  }
+
+  const subTokens = [];
+  if (prefixNote) subTokens.push(prefixNote);
+  if (orgFromMain) subTokens.push(orgFromMain);
+  parens.forEach((p) => { if (p && !subTokens.includes(p)) subTokens.push(p); });
+  if (!subTokens.length && shareNote) subTokens.push(shareNote);
+  if (!subTokens.length && account && !/^\d/.test(account)) subTokens.push(account);
+  if (!subTokens.length && (kind === '부동산' || /아파트|주택|오피스텔/.test(main))) subTokens.push('부동산');
+
+  const sub = subTokens.length ? `(${subTokens.join(' · ')})` : '';
+  const full = `${cleaned} ${account || ''}`;
+
+  let badge = '자산';
+  let tone = 'slate';
+  if (/미래에셋/.test(full)) { badge = '미래'; tone = 'amber'; }
+  else if (/NH-Amundi|필승/.test(full)) { badge = 'NH'; tone = 'green'; }
+  else if (/한국투자/.test(full)) { badge = '한투'; tone = 'navy'; }
+  else if (/장학|학자금/.test(full)) { badge = '장학'; tone = 'indigo'; }
+  else if (/삼성/.test(full)) { badge = '삼성'; tone = 'navy'; }
+  else if (/현대/.test(full)) { badge = '현대'; tone = 'slate'; }
+  else if (/신한/.test(full)) { badge = '신한'; tone = 'blue'; }
+  else if (/전북|JB/i.test(full)) { badge = 'JB'; tone = 'blue'; }
+  else if (/메트라이프|변액/.test(full)) { badge = '메트'; tone = 'teal'; }
+  else if (/스텔라|XLM|비트코인|BTC|업비트/i.test(full)) { badge = 'UP'; tone = 'indigo'; }
+  else if (/아파트|부동산|오피스텔/.test(full) || kind === '부동산') { badge = '주택'; tone = 'slate'; }
+  else if (/외화|USD|달러/i.test(full)) { badge = 'USD'; tone = 'teal'; }
+  else if (/청약/.test(full)) { badge = '청약'; tone = 'blue'; }
+  else if (/연금/.test(full)) { badge = '연금'; tone = 'navy'; }
+
+  return { main: main || cleaned, sub, badge, tone };
+}
 export function pct(n) {
   return n == null || !Number.isFinite(n) ? '-' : `${(n * 100).toFixed(1)}%`;
 }

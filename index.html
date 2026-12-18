@@ -6,10 +6,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="자산관리 앱">
-<meta name="theme-color" content="#1e3a8a">
-<title>자산관리 앱</title>
-<link rel="stylesheet" href="app.css?v=29">
+<meta name="apple-mobile-web-app-title" content="자산관리">
+<meta name="theme-color" content="#131b2e">
+<title>자산관리</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" crossorigin="anonymous">
+<link rel="stylesheet" href="app.css?v=30">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
@@ -22,42 +23,51 @@
   <div class="header-inner">
     <div class="brand-row">
       <div class="brand-left">
-        <div class="brand-badge" aria-hidden="true">₩</div>
+        <div class="brand-badge" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>
+        </div>
         <div class="brand-title-wrap">
           <div class="title-line">
-            <h1>자산관리 앱</h1>
+            <h1>자산관리</h1>
             <span class="status-dot" id="statusDot" title="동기화 상태"></span>
           </div>
           <div class="save-state" id="saveState" title="저장 상태">불러오는 중…</div>
         </div>
       </div>
 
+      <!-- 데스크톱·태블릿 중앙 인라인 5탭 -->
+      <nav class="desktop-tabs" id="tabs" role="tablist" aria-label="주 메뉴">
+        <button class="tab is-active" data-view="invest" role="tab" type="button">
+          <svg class="tab-svg" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
+          <span>자산·펀드</span>
+        </button>
+        <button class="tab" data-view="spend" role="tab" type="button">
+          <svg class="tab-svg" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M2.5 10h19"/></svg>
+          <span>소비·카드</span>
+        </button>
+        <button class="tab" data-view="loan_ins" role="tab" type="button">
+          <svg class="tab-svg" viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/></svg>
+          <span>대출·보험</span>
+        </button>
+        <button class="tab" data-view="gift" role="tab" type="button">
+          <svg class="tab-svg" viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V8l7-4 7 4v13"/><path d="M9 21v-6h6v6"/></svg>
+          <span>증여·차용</span>
+        </button>
+        <button class="tab" data-view="manage" role="tab" type="button">
+          <svg class="tab-svg" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/></svg>
+          <span>업데이트</span>
+        </button>
+      </nav>
+
       <div class="topbar-actions" id="headerActions">
         <div class="segmented" id="userSwitch" role="tablist" aria-label="사용자 선택"></div>
-        <button class="pill-action warn" id="syncBtn" type="button" hidden title="동기화 확인">↻</button>
+        <button class="pill-action warn" id="syncBtn" type="button" hidden title="동기화 확인">동기화</button>
         <button class="pill-edit" id="editBtn" type="button" aria-pressed="false">편집</button>
-        <button class="pill-action" id="saveBtn" type="button" title="즉시 저장">💾</button>
+        <button class="pill-action" id="saveBtn" type="button" title="즉시 저장" aria-label="즉시 저장">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        </button>
       </div>
     </div>
-
-    <!-- 데스크톱·태블릿 상단 5탭 내비게이션 -->
-    <nav class="desktop-tabs" id="tabs" role="tablist" aria-label="주 메뉴">
-      <button class="tab is-active" data-view="invest" role="tab" type="button">
-        <span class="tab-ico">📈</span><span>자산·펀드</span>
-      </button>
-      <button class="tab" data-view="spend" role="tab" type="button">
-        <span class="tab-ico">💳</span><span>소비·카드</span>
-      </button>
-      <button class="tab" data-view="loan_ins" role="tab" type="button">
-        <span class="tab-ico">🏦</span><span>대출·보험</span>
-      </button>
-      <button class="tab" data-view="gift" role="tab" type="button">
-        <span class="tab-ico">🏛️</span><span>증여·차용</span>
-      </button>
-      <button class="tab" data-view="manage" role="tab" type="button">
-        <span class="tab-ico">⚡</span><span>업데이트</span>
-      </button>
-    </nav>
   </div>
 </header>
 
@@ -66,19 +76,24 @@
 <!-- 모바일 하단 플로팅 5탭 내비게이션 -->
 <nav class="bottom-nav" id="bottomTabs" role="tablist" aria-label="주 메뉴">
   <button class="bnav-item is-active" data-view="invest" role="tab" type="button">
-    <span class="bnav-icon">📈</span><span class="bnav-label">자산·펀드</span>
+    <svg class="bnav-svg" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/></svg>
+    <span class="bnav-label">자산</span>
   </button>
   <button class="bnav-item" data-view="spend" role="tab" type="button">
-    <span class="bnav-icon">💳</span><span class="bnav-label">소비·카드</span>
+    <svg class="bnav-svg" viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M2.5 10h19"/></svg>
+    <span class="bnav-label">소비</span>
   </button>
   <button class="bnav-item" data-view="loan_ins" role="tab" type="button">
-    <span class="bnav-icon">🏦</span><span class="bnav-label">대출·보험</span>
+    <svg class="bnav-svg" viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8.5-8 9-4.5-.5-8-4-8-9V7l8-4z"/></svg>
+    <span class="bnav-label">대출·보험</span>
   </button>
   <button class="bnav-item" data-view="gift" role="tab" type="button">
-    <span class="bnav-icon">🏛️</span><span class="bnav-label">증여·차용</span>
+    <svg class="bnav-svg" viewBox="0 0 24 24"><path d="M3 21h18"/><path d="M5 21V8l7-4 7 4v13"/><path d="M9 21v-6h6v6"/></svg>
+    <span class="bnav-label">증여</span>
   </button>
   <button class="bnav-item" data-view="manage" role="tab" type="button">
-    <span class="bnav-icon">⚡</span><span class="bnav-label">업데이트</span>
+    <svg class="bnav-svg" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 19h16"/></svg>
+    <span class="bnav-label">업데이트</span>
   </button>
 </nav>
 
